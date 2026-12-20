@@ -1,0 +1,49 @@
+[package]
+name = "cctv-super-tauri"
+version = "2.0.0"
+description = "CCTV Manager - Open-Source Multi-Channel VMS powered by Tauri v2 & Rust"
+authors = ["duyhien94k@gmail.com"]
+license = "GPL-3.0-or-later"
+edition = "2021"
+
+[lib]
+name = "cctv_super_tauri_lib"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "cctv-super-tauri"
+path = "src/main.rs"
+
+[[bin]]
+name = "cctv-driver-worker"
+path = "src/bin/cctv-driver-worker.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+sysinfo = "0.33"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "multipart"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+directories = "5"
+url = "2"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

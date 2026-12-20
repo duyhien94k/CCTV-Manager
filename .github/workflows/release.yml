@@ -1,0 +1,132 @@
+name: Build & Release Cross-Platform (Windows / Linux / macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  license-audit:
+    name: GPLv3 License Compliance (cargo-deny)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check licenses
+
+  build-matrix:
+    name: Build ${{ matrix.os_tag }}
+    needs: license-audit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_tag: windows-x64
+            ext: ".exe"
+          - runner: ubuntu-22.04
+            os_tag: linux-x64
+            ext: ""
+          - runner: macos-latest
+            os_tag: macos-arm64
+            ext: ""
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+
+      - name: Build Frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build CCTV Manager & Clean Driver Worker (${{ matrix.os_tag }})
+        working-directory: src-tauri
+        run: |
+          cargo build --release --bins
+
+      - name: Package Release Artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp "src-tauri/target/release/cctv-driver-worker${{ matrix.ext }}" \
+             "release-assets/cctv-driver-worker-${{ matrix.os_tag }}${{ matrix.ext }}"
+          cp "src-tauri/target/release/cctv-super-tauri${{ matrix.ext }}" \
+             "release-assets/CCTV-Manager-${{ matrix.os_tag }}${{ matrix.ext }}"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cctv-manager-${{ matrix.os_tag }}
+          path: release-assets/*
+
+  build-android-apk:
+    name: Build Android APK (Native SADP + Mobile Client)
+    needs: license-audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build Android APK
+        working-directory: mobile-android
+        run: gradle assembleRelease
+
+      - name: Package Android APK
+        run: |
+          mkdir -p android-assets
+          cp mobile-android/app/build/outputs/apk/release/app-release.apk android-assets/CCTV-Manager-Android.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cctv-manager-android
+          path: android-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-matrix, build-android-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all OS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: all-assets/*
+          generate_release_notes: true

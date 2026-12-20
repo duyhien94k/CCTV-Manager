@@ -1,0 +1,76 @@
+package vn.local.cctvmanager
+
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.appcompat.app.AppCompatActivity
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var sadpEngine: NativeSadpEngine
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.parseColor("#0c1425")
+        window.navigationBarColor = Color.parseColor("#0c1425")
+        sadpEngine = NativeSadpEngine(this)
+
+        webView = WebView(this)
+        setContentView(webView)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            allowFileAccess = true
+        }
+        webView.webViewClient = WebViewClient()
+        webView.webChromeClient = WebChromeClient()
+        webView.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+        webView.loadUrl("file:///android_asset/index.html")
+    }
+
+    override fun onBackPressed() {
+        if (webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    inner class AndroidBridge {
+        @JavascriptInterface
+        fun sadpDiscover(): String = sadpEngine.discoverJson()
+
+        @JavascriptInterface
+        fun sadpModifyIp(
+            mac: String,
+            newIp: String,
+            mask: String,
+            gw: String,
+            httpPort: Int,
+            dhcp: Boolean,
+            password: String
+        ): String = sadpEngine.modifySadpIp(mac, newIp, mask, gw, httpPort, dhcp, password)
+
+        @JavascriptInterface
+        fun sadpActivate(mac: String, newPassword: String): String =
+            sadpEngine.activateSadpDevice(mac, newPassword)
+
+        @JavascriptInterface
+        fun scanPorts(host: String): String = sadpEngine.scanPortsJson(host)
+
+        @JavascriptInterface
+        fun openServerUrl(url: String) {
+            runOnUiThread { webView.loadUrl(url) }
+        }
+    }
+}
