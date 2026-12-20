@@ -1,6 +1,6 @@
 [package]
 name = "cctv-super-tauri"
-version = "2.1.2"
+version = "2.1.3"
 description = "CCTV Manager - Open-Source Multi-Channel VMS powered by Tauri v2 & Rust"
 authors = ["duyhien94k@gmail.com"]
 license = "GPL-3.0-or-later"
