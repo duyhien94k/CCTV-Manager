@@ -42,7 +42,7 @@ Name: "autostart"; Description: "Khởi động CCTV Manager cùng Windows (ch�
 
 [Files]
 Source: "..\src-tauri\target\release\cctv-super-tauri.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Components: core; Flags: ignoreversion
-Source: "..\src-tauri\target\release\WebView2Loader.dll"; DestDir: "{app}"; DestName: "WebView2Loader.dll"; Components: core; Flags: ignoreversion
+Source: "..\src-tauri\target\release\WebView2Loader.dll"; DestDir: "{app}"; DestName: "WebView2Loader.dll"; Components: core; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\src-tauri\target\release\cctv-driver-worker.exe"; DestDir: "{app}\bin"; DestName: "cctv-driver-worker.exe"; Components: core; Flags: ignoreversion
 Source: "..\src-tauri\icons\icon.ico"; DestDir: "{app}"; DestName: "icon.ico"; Components: core; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Components: core; Flags: ignoreversion
