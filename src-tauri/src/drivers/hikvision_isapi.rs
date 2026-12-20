@@ -465,3 +465,94 @@ pub async fn set_ddns(
     }
 }
 
+/// Updates OSD channel title on Hikvision NVR/DVR/IPC (`/ISAPI/System/Video/inputs/channels/{ch}`).
+pub async fn set_channel_name(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel: u16,
+    name: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let ch = channel.max(1);
+    let url = format!("http://{host}:{port}/ISAPI/System/Video/inputs/channels/{ch}");
+    let get_r = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    let body = if get_r.status().is_success() {
+        let xml = get_r.text().await.unwrap_or_default();
+        if let (Some(s), Some(e)) = (xml.find("<name>"), xml.find("</name>")) {
+            format!("{}{}{}", &xml[..s + 6], name.trim(), &xml[e..])
+        } else {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?><VideoInputChannel version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>{ch}</id><name>{}</name></VideoInputChannel>"#,
+                name.trim()
+            )
+        }
+    } else {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><VideoInputChannel version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>{ch}</id><name>{}</name></VideoInputChannel>"#,
+            name.trim()
+        )
+    };
+    let resp = send_with_auth(&client, Method::PUT, &url, username, password, Some(body), Some("application/xml")).await?;
+    if resp.status().is_success() {
+        Ok(format!("Đã đổi tên kênh #{ch} → {}", name.trim()))
+    } else {
+        Err(format!("ISAPI đổi tên kênh HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Checks Hik-Connect / EZVIZ P2P Cloud status via ISAPI.
+pub async fn get_p2p_status(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    for path in ["/ISAPI/System/Network/EZVIZ", "/ISAPI/System/Network/Platform"] {
+        let url = format!("http://{host}:{port}{path}");
+        if let Ok(resp) = send_with_auth(&client, Method::GET, &url, username, password, None, None).await {
+            if resp.status().is_success() {
+                let xml = resp.text().await.unwrap_or_default();
+                return Ok(serde_json::json!({
+                    "protocol": "isapi",
+                    "enabled": extract_xml_tag(&xml, "enabled").eq_ignore_ascii_case("true"),
+                    "register_status": extract_xml_tag(&xml, "registerStatus"),
+                    "server_address": extract_xml_tag(&xml, "serverAddress"),
+                }));
+            }
+        }
+    }
+    Err("Không đọc được trạng thái P2P Cloud qua ISAPI".to_string())
+}
+
+/// Reads HTTP/HTTPS/RTSP/SDK service ports via `/ISAPI/Security/adminAccesses`.
+pub async fn get_network_ports(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/Security/adminAccesses");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI adminAccesses HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.unwrap_or_default();
+    let mut out = Vec::new();
+    for block in xml.split("<AdminAccessProtocol>").skip(1) {
+        out.push(serde_json::json!({
+            "protocol": extract_xml_tag(block, "protocol"),
+            "port": extract_xml_tag(block, "portNo").parse::<u16>().unwrap_or(0),
+            "enabled": !extract_xml_tag(block, "enabled").eq_ignore_ascii_case("false"),
+        }));
+    }
+    Ok(out)
+}
+
+

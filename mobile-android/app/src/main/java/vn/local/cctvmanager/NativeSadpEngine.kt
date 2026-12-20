@@ -167,6 +167,50 @@ class NativeSadpEngine(private val context: Context) {
         return sendSadpCommand(xml, "Đã gửi lệnh đổi IP qua SADP Multicast → $newIp")
     }
 
+    fun modifyDhipIp(mac: String, newIp: String, mask: String, gw: String, httpPort: Int, dhcp: Boolean, user: String, password: String): String {
+        val bodyJson = JSONObject().apply {
+            put("method", "DHDiscover.modify")
+            put("params", JSONObject().apply {
+                put("mac", mac.lowercase())
+                put("userName", user.ifBlank { "admin" })
+                put("password", password)
+                put("deviceInfo", JSONObject().apply {
+                    put("HttpPort", if (httpPort > 0) httpPort else 80)
+                    put("IPv4Address", JSONObject().apply {
+                        put("DhcpEnable", dhcp)
+                        put("IPAddress", newIp)
+                        put("SubnetMask", mask)
+                        put("DefaultGateway", gw)
+                    })
+                })
+            })
+        }.toString()
+        val pktData = buildDhipPacket(bodyJson)
+        return try {
+            val sock = DatagramSocket()
+            sock.broadcast = true
+            sock.soTimeout = 1400
+            val mcast = InetAddress.getByName("239.255.255.250")
+            val bcast = InetAddress.getByName("255.255.255.255")
+            sock.send(DatagramPacket(pktData, pktData.size, mcast, 37810))
+            runCatching { sock.send(DatagramPacket(pktData, pktData.size, bcast, 37810)) }
+            val buf = ByteArray(4096)
+            val pkt = DatagramPacket(buf, buf.size)
+            val resp = try {
+                sock.receive(pkt)
+                String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+            } catch (_: Exception) { "" }
+            sock.close()
+            if (resp.contains("\"result\":false")) {
+                JSONObject().put("ok", false).put("error", "Thiết bị Dahua/IMOU từ chối đổi IP (kiểm tra mật khẩu)!").toString()
+            } else {
+                JSONObject().put("ok", true).put("message", "Đã gửi lệnh DHIP đổi IP → $newIp (quét lại sau 3 giây để xác nhận)").toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi gửi DHIP").toString()
+        }
+    }
+
     fun activateSadpDevice(mac: String, newPassword: String): String {
         val xml = """<?xml version="1.0" encoding="utf-8"?><Probe><Uuid>${UUID.randomUUID()}</Uuid><Types>activate</Types><MAC>${mac.replace(':', '-').lowercase()}</MAC><Password>$newPassword</Password></Probe>"""
         return sendSadpCommand(xml, "Đã gửi lệnh kích hoạt thiết bị ($mac)")

@@ -377,4 +377,83 @@ object NativeDeviceClient {
             JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc HDD").toString()
         }
     }
+
+    fun nvrGetDdnsJson(brand: String, ip: String, port: Int, user: String, pass: String): String {
+        val p = if (port <= 0) 80 else port
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val (c, xml) = httpWithAuth("GET", "http://$ip:$p/ISAPI/System/Network/DDNS/1", user, pass)
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "ISAPI DDNS HTTP $c").toString()
+                fun tag(t: String) = Regex("<$t>(.*?)</$t>").find(xml)?.groupValues?.get(1)?.trim() ?: ""
+                JSONObject().put("ok", true).put("ddns", JSONObject().apply {
+                    put("enabled", tag("enabled").equals("true", true))
+                    put("provider", tag("provider"))
+                    put("hostname", tag("hostName"))
+                }).toString()
+            } else {
+                val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/configManager.cgi?action=getConfig&name=DDNS", user, pass)
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "Dahua DDNS HTTP $c").toString()
+                JSONObject().put("ok", true).put("raw", txt.take(2000)).toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc DDNS").toString()
+        }
+    }
+
+    fun nvrGetXvrChannelsJson(ip: String, port: Int, user: String, pass: String): String {
+        val p = if (port <= 0) 80 else port
+        return try {
+            val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/configManager.cgi?action=getConfig&name=ChannelType", user, pass)
+            if (c !in 200..299) return JSONObject().put("ok", false).put("error", "Dahua ChannelType HTTP $c").toString()
+            val arr = JSONArray()
+            txt.lineSequence().forEach { line ->
+                if (line.startsWith("table.ChannelType[") && line.contains("].Type=")) {
+                    val idx = line.substringAfter("[").substringBefore("]").toIntOrNull() ?: return@forEach
+                    arr.put(JSONObject().put("channel", idx + 1).put("mode", line.substringAfter("].Type=").trim()))
+                }
+            }
+            JSONObject().put("ok", true).put("channels", arr).toString()
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc chế độ XVR").toString()
+        }
+    }
+
+    fun nvrSetXvrModeJson(ip: String, port: Int, user: String, pass: String, channel: Int, mode: String): String {
+        val p = if (port <= 0) 80 else port
+        val idx0 = (channel - 1).coerceAtLeast(0)
+        return try {
+            val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/configManager.cgi?action=setConfig&ChannelType[$idx0].Type=$mode", user, pass)
+            if (c in 200..299 && !txt.lowercase().contains("error")) {
+                JSONObject().put("ok", true).put("message", "Đã chuyển kênh #$channel → $mode (có thể cần reboot XVR)").toString()
+            } else {
+                JSONObject().put("ok", false).put("error", "XVR HTTP $c: ${txt.trim()}").toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đổi chế độ XVR").toString()
+        }
+    }
+
+    fun nvrGetP2pJson(brand: String, ip: String, port: Int, user: String, pass: String): String {
+        val p = if (port <= 0) 80 else port
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val (c, xml) = httpWithAuth("GET", "http://$ip:$p/ISAPI/System/Network/EZVIZ", user, pass)
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "ISAPI P2P HTTP $c").toString()
+                fun tag(t: String) = Regex("<$t>(.*?)</$t>").find(xml)?.groupValues?.get(1)?.trim() ?: ""
+                JSONObject().put("ok", true).put("p2p", JSONObject().apply {
+                    put("enabled", tag("enabled").equals("true", true))
+                    put("register_status", tag("registerStatus"))
+                }).toString()
+            } else {
+                val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/configManager.cgi?action=getConfig&name=T2UServer", user, pass)
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "Dahua P2P HTTP $c").toString()
+                JSONObject().put("ok", true).put("raw", txt.take(1500)).toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc P2P").toString()
+        }
+    }
 }
+

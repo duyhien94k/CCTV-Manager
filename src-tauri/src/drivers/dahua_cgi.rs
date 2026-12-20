@@ -431,3 +431,74 @@ pub async fn set_xvr_channel_type(
     }
 }
 
+/// Updates OSD channel title on Dahua / KBVision / XVR via CGI (`ChannelTitle`).
+pub async fn set_channel_title(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel_1based: u16,
+    name: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let idx0 = channel_1based.saturating_sub(1);
+    let encoded_name = name.trim().replace(' ', "%20");
+    let url = format!(
+        "http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&ChannelTitle[{idx0}].Name={encoded_name}"
+    );
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if body.to_lowercase().contains("error") {
+            return Err(format!("Dahua CGI từ chối đổi tên kênh: {}", body.trim()));
+        }
+        Ok(format!("Đã đổi tên kênh #{channel_1based} → {}", name.trim()))
+    } else {
+        Err(format!("Dahua ChannelTitle SET HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Checks Dahua P2P Cloud status (`configManager.cgi?action=getConfig&name=T2UServer`).
+pub async fn get_p2p_status(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=T2UServer");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua P2P GET HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+/// Reads Network & RTSP port configuration via Dahua CGI.
+pub async fn get_network_ports(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let u1 = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=Network");
+    let u2 = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=RTSP");
+    let net = match send_with_auth(&client, Method::GET, &u1, username, password, None, None).await {
+        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+        _ => String::new(),
+    };
+    let rtsp = match send_with_auth(&client, Method::GET, &u2, username, password, None, None).await {
+        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+        _ => String::new(),
+    };
+    if net.is_empty() && rtsp.is_empty() {
+        return Err("Không đọc được cấu hình Network/RTSP qua Dahua CGI".to_string());
+    }
+    Ok(format!("{net}\n{rtsp}"))
+}
+
+

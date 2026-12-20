@@ -81,6 +81,26 @@ class MainActivity : AppCompatActivity() {
             NativeDeviceClient.nvrGetHddJson(brand, ip, port, user, pass)
 
         @JavascriptInterface
+        fun dhipModifyIp(mac: String, newIp: String, mask: String, gw: String, httpPort: Int, dhcp: Boolean, user: String, pass: String): String =
+            sadpEngine.modifyDhipIp(mac, newIp, mask, gw, httpPort, dhcp, user, pass)
+
+        @JavascriptInterface
+        fun nvrGetDdns(brand: String, ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.nvrGetDdnsJson(brand, ip, port, user, pass)
+
+        @JavascriptInterface
+        fun nvrGetXvrChannels(ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.nvrGetXvrChannelsJson(ip, port, user, pass)
+
+        @JavascriptInterface
+        fun nvrSetXvrMode(ip: String, port: Int, user: String, pass: String, channel: Int, mode: String): String =
+            NativeDeviceClient.nvrSetXvrModeJson(ip, port, user, pass, channel, mode)
+
+        @JavascriptInterface
+        fun nvrGetP2p(brand: String, ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.nvrGetP2pJson(brand, ip, port, user, pass)
+
+        @JavascriptInterface
         fun openServerUrl(url: String) {
             runOnUiThread { webView.loadUrl(url) }
         }

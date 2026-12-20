@@ -230,9 +230,22 @@
         <div class="row">
           <input id="nNtp" value="vn.pool.ntp.org" placeholder="NTP Server" />
           <button onclick="runNvrNtp()">Bật NTP</button>
-          <button class="soft" onclick="runNvrHdd()">Đọc HDD</button>
+          <button class="soft" onclick="runNvrHdd()">HDD</button>
+        </div>
+        <div class="row">
+          <button class="sec" onclick="runNvrDdns()">Đọc DDNS</button>
+          <button class="sec" onclick="runNvrP2p()">P2P Cloud</button>
+          <button class="sec" onclick="runNvrXvr()">XVR IP/Analog</button>
         </div>
         <div id="nvrOut" class="mono"></div>
+      </div>
+
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-book"/></svg>Sao lưu danh sách công trình (JSON)</h3>
+        <div class="row">
+          <button class="soft" onclick="exportSitesJson()">Xuất JSON</button>
+          <button class="sec" onclick="importSitesJson()">Nhập JSON</button>
+        </div>
       </div>
     </section>
   </div>
@@ -370,11 +383,22 @@ function pickDev(idx) {
 }
 function applySadpIp() {
   if (!selected || !window.AndroidBridge) return;
-  const r = JSON.parse(window.AndroidBridge.sadpModifyIp(
-    selected.mac || '', document.getElementById('eIp').value.trim(),
-    document.getElementById('eMask').value.trim(), document.getElementById('eGw').value.trim(),
-    selected.http_port || 80, false, document.getElementById('ePass').value
-  ));
+  const proto = String(selected.protocol || '').toUpperCase();
+  const brand = String(selected.brand || '').toLowerCase();
+  let r;
+  if ((proto === 'DHIP' || brand.includes('dahua') || brand.includes('imou') || brand.includes('kb')) && window.AndroidBridge.dhipModifyIp) {
+    r = JSON.parse(window.AndroidBridge.dhipModifyIp(
+      selected.mac || '', document.getElementById('eIp').value.trim(),
+      document.getElementById('eMask').value.trim(), document.getElementById('eGw').value.trim(),
+      selected.http_port || 80, false, 'admin', document.getElementById('ePass').value
+    ));
+  } else {
+    r = JSON.parse(window.AndroidBridge.sadpModifyIp(
+      selected.mac || '', document.getElementById('eIp').value.trim(),
+      document.getElementById('eMask').value.trim(), document.getElementById('eGw').value.trim(),
+      selected.http_port || 80, false, document.getElementById('ePass').value
+    ));
+  }
   toast(r.ok ? r.message : r.error);
 }
 function applyActivate() {
@@ -439,6 +463,54 @@ function runNvrHdd() {
     const r = JSON.parse(window.AndroidBridge.nvrGetHdd(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
     out.textContent = r.ok ? JSON.stringify(r.hdds || r.raw, null, 2) : ('Lỗi: ' + r.error);
   }, 40);
+}
+function runNvrDdns() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetDdns) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc DDNS...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetDdns(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.ddns || r.raw, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrP2p() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetP2p) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang kiểm tra P2P...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetP2p(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.p2p || r.raw, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrXvr() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetXvrChannels) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu Dahua/KBVision XVR');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc chế độ kênh XVR...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetXvrChannels(ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.channels, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function exportSitesJson() {
+  const txt = JSON.stringify(getSites(), null, 2);
+  prompt('Sao chép chuỗi JSON sao lưu công trình:', txt);
+}
+function importSitesJson() {
+  const raw = prompt('Dán chuỗi JSON công trình đã sao lưu:');
+  if (!raw) return;
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return toast('JSON không hợp lệ');
+    localStorage.setItem('cctv_sites', JSON.stringify(arr.slice(0, 30)));
+    renderSites();
+    toast('Đã nhập ' + arr.length + ' công trình');
+  } catch { toast('JSON lỗi cú pháp'); }
 }
 </script>
 </body>

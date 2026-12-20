@@ -192,18 +192,26 @@ self.addEventListener('fetch', e => {
         return;
     }
 
-    // PIN verification for /api/* if PIN is configured
+    // PIN verification with simple per-IP brute-force rate limit (8 failures / 60s -> 429)
     if path.starts_with("/api/") && !cfg.pin.trim().is_empty() {
+        let peer_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+        if is_pin_rate_limited(&peer_ip) {
+            let err = json!({ "error": "RATE_LIMITED", "message": "Nhập sai PIN quá nhiều lần. Vui lòng thử lại sau 60 giây." }).to_string();
+            send_bytes(&mut stream, "429 Too Many Requests", "application/json; charset=utf-8", err.as_bytes()).await;
+            return;
+        }
         let provided = headers
             .get("x-access-pin")
             .cloned()
             .or_else(|| query.get("pin").cloned())
             .unwrap_or_default();
         if provided != cfg.pin.trim() {
+            record_pin_failure(&peer_ip);
             let err = json!({ "error": "PIN_REQUIRED", "message": "Vui lòng nhập mã PIN truy cập Web App" }).to_string();
             send_bytes(&mut stream, "401 Unauthorized", "application/json", err.as_bytes()).await;
             return;
         }
+        clear_pin_failure(&peer_ip);
     }
 
     match (method, path) {
@@ -783,7 +791,9 @@ self.addEventListener('fetch', e => {
                 return;
             }
             media.stop_recording(id);
-            match db.delete_camera(id) {
+            let res = db.delete_camera(id);
+            record_audit(&db, "camera_delete", id, res.is_ok(), "");
+            match res {
                 Ok(_) => {
                     let out = json!({"ok": true, "message": "Đã xóa camera"}).to_string();
                     send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
@@ -976,10 +986,170 @@ self.addEventListener('fetch', e => {
             }
         }
 
+        ("GET", "/api/field/audit-logs") => {
+            let logs: Vec<Value> = db.get_kv("audit_logs");
+            let out = json!({"ok": true, "logs": logs}).to_string();
+            send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+        }
+
+        ("POST", "/api/field/ip-check") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let ip = v["ip"].as_str().unwrap_or("").trim().to_string();
+            if ip.is_empty() {
+                let out = json!({"ok": false, "error": "Thiếu địa chỉ IP"}).to_string();
+                send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            }
+            let ip_c = ip.clone();
+            let report = field_tools::scan_cctv_ports(ip_c).await;
+            match report {
+                Ok(rep) => {
+                    let any_open = rep.ports.iter().any(|p| p.open);
+                    let out = json!({"ok": true, "ip": ip, "in_use": any_open, "report": rep}).to_string();
+                    send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+            }
+        }
+
+        ("POST", "/api/field/nvr-osd") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let nvr_id = v["nvr_id"].as_str().unwrap_or("");
+            let ch = v["channel"].as_u64().unwrap_or(1).max(1) as u16;
+            let name = v["name"].as_str().unwrap_or("").trim();
+            let Some(nvr) = db.list_nvrs().unwrap_or_default().into_iter().find(|n| n.id == nvr_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy đầu thu"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            let bl = nvr.brand.to_lowercase();
+            let res = if bl.contains("hik") || bl.contains("hilook") {
+                crate::drivers::hikvision_isapi::set_channel_name(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ch, name).await
+            } else {
+                crate::drivers::dahua_cgi::set_channel_title(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ch, name).await
+            };
+            record_audit(&db, "nvr_osd", &format!("{}:CH{}", nvr.host, ch), res.is_ok(), name);
+            match res {
+                Ok(msg) => {
+                    let out = json!({"ok": true, "message": msg}).to_string();
+                    send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+            }
+        }
+
+        ("POST", "/api/field/nvr-p2p") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let nvr_id = v["nvr_id"].as_str().unwrap_or("");
+            let Some(nvr) = db.list_nvrs().unwrap_or_default().into_iter().find(|n| n.id == nvr_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy đầu thu"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            let bl = nvr.brand.to_lowercase();
+            let payload = if bl.contains("hik") || bl.contains("hilook") {
+                match crate::drivers::hikvision_isapi::get_p2p_status(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(p) => json!({"ok": true, "p2p": p}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            } else {
+                match crate::drivers::dahua_cgi::get_p2p_status(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(raw) => json!({"ok": true, "raw": raw}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            };
+            let code = if payload["ok"].as_bool().unwrap_or(false) { "200 OK" } else { "400 Bad Request" };
+            send_bytes(&mut stream, code, "application/json; charset=utf-8", payload.to_string().as_bytes()).await;
+        }
+
+        ("POST", "/api/field/switch-poe-ports") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let switch_id = v["switch_id"].as_str().unwrap_or("");
+            let switches: Vec<PoeSwitchDevice> = db.get_kv("poe_switches");
+            let Some(sw) = switches.into_iter().find(|x| x.id == switch_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy Switch PoE"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            match crate::drivers::dahua_ts_switch::DahuaTsSwitchClient::login(
+                &sw.ip, sw.http_port, sw.use_https, &sw.username, &sw.password,
+            ).await {
+                Ok(cli) => {
+                    let cfg = cli.get_poe_port_cfg(0, 32).await.ok().map(|f| f.payload);
+                    let pwr = cli.get_port_poe_power(0, 32).await.ok().map(|f| f.payload);
+                    let info = cli.get_port_info(0, 32).await.ok().map(|f| f.payload);
+                    cli.logout().await;
+                    let out = json!({"ok": true, "poe_cfg": cfg, "poe_power": pwr, "port_info": info}).to_string();
+                    send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+            }
+        }
+
         _ => {
             send_bytes(&mut stream, "404 Not Found", "text/plain", b"Not Found").await;
         }
     }
+}
+
+static PIN_FAIL_MAP: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (u32, std::time::Instant)>>> = std::sync::OnceLock::new();
+
+fn is_pin_rate_limited(ip: &str) -> bool {
+    let map = PIN_FAIL_MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if let Some((cnt, first)) = guard.get(ip).copied() {
+            if first.elapsed().as_secs() > 60 {
+                guard.remove(ip);
+                return false;
+            }
+            return cnt >= 8;
+        }
+    }
+    false
+}
+
+fn record_pin_failure(ip: &str) {
+    let map = PIN_FAIL_MAP.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        let entry = guard.entry(ip.to_string()).or_insert((0, std::time::Instant::now()));
+        if entry.1.elapsed().as_secs() > 60 {
+            *entry = (1, std::time::Instant::now());
+        } else {
+            entry.0 += 1;
+        }
+    }
+}
+
+fn clear_pin_failure(ip: &str) {
+    if let Some(map) = PIN_FAIL_MAP.get() {
+        if let Ok(mut guard) = map.lock() {
+            guard.remove(ip);
+        }
+    }
+}
+
+fn record_audit(db: &Database, action: &str, target: &str, ok: bool, detail: &str) {
+    let mut logs: Vec<Value> = db.get_kv("audit_logs");
+    logs.insert(0, json!({
+        "ts": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        "action": action,
+        "target": target,
+        "ok": ok,
+        "detail": detail.chars().take(160).collect::<String>()
+    }));
+    if logs.len() > 200 {
+        logs.truncate(200);
+    }
+    let _ = db.set_kv("audit_logs", &logs);
 }
 
 async fn send_bytes(stream: &mut tokio::net::TcpStream, status: &str, content_type: &str, body: &[u8]) {
