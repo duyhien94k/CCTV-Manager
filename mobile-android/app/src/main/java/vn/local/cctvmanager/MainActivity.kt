@@ -69,6 +69,18 @@ class MainActivity : AppCompatActivity() {
         fun scanPorts(host: String): String = sadpEngine.scanPortsJson(host)
 
         @JavascriptInterface
+        fun switchTsOverview(ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.switchTsOverviewJson(ip, port, user, pass)
+
+        @JavascriptInterface
+        fun nvrSetNtp(brand: String, ip: String, port: Int, user: String, pass: String, ntpHost: String, intervalMin: Int): String =
+            NativeDeviceClient.nvrSetNtpJson(brand, ip, port, user, pass, ntpHost, intervalMin)
+
+        @JavascriptInterface
+        fun nvrGetHdd(brand: String, ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.nvrGetHddJson(brand, ip, port, user, pass)
+
+        @JavascriptInterface
         fun openServerUrl(url: String) {
             runOnUiThread { webView.loadUrl(url) }
         }

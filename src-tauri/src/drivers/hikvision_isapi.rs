@@ -258,3 +258,210 @@ pub async fn capture_snapshot(cam: &Camera) -> Result<Vec<u8>, String> {
     }
     Ok(bytes.to_vec())
 }
+
+/// Reads current device time mode, local time, and timezone via ISAPI (with PSIA fallback for legacy recorders).
+pub async fn get_time_info(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let client = build_http_client(3000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    for path in ["/ISAPI/System/time", "/PSIA/System/time"] {
+        let url = format!("http://{host}:{port}{path}");
+        if let Ok(resp) = send_with_auth(&client, Method::GET, &url, username, password, None, None).await {
+            if resp.status().is_success() {
+                let xml = resp.text().await.unwrap_or_default();
+                return Ok(serde_json::json!({
+                    "protocol": if path.starts_with("/PSIA") { "psia" } else { "isapi" },
+                    "time_mode": extract_xml_tag(&xml, "timeMode"),
+                    "local_time": extract_xml_tag(&xml, "localTime"),
+                    "time_zone": extract_xml_tag(&xml, "timeZone"),
+                }));
+            }
+        }
+    }
+    Err("Không đọc được thời gian từ thiết bị Hikvision (ISAPI/PSIA)".to_string())
+}
+
+/// Enables automatic Internet NTP sync (prevents clock reset on dead CMOS battery).
+pub async fn set_ntp_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    ntp_host: &str,
+    ntp_port: u16,
+    interval_min: u32,
+    timezone_posix: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let tz = if timezone_posix.trim().is_empty() {
+        "CST-7:00:00"
+    } else {
+        timezone_posix.trim()
+    };
+    let time_url = format!("http://{host}:{port}/ISAPI/System/time");
+    let time_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><Time version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><timeMode>NTP</timeMode><timeZone>{tz}</timeZone></Time>"#
+    );
+    let r1 = send_with_auth(
+        &client,
+        Method::PUT,
+        &time_url,
+        username,
+        password,
+        Some(time_xml),
+        Some("application/xml"),
+    )
+    .await?;
+    if !r1.status().is_success() {
+        return Err(format!("ISAPI bật timeMode=NTP HTTP {}", r1.status().as_u16()));
+    }
+
+    let srv = if ntp_host.trim().is_empty() {
+        "vn.pool.ntp.org"
+    } else {
+        ntp_host.trim()
+    };
+    let p = if ntp_port == 0 { 123 } else { ntp_port };
+    let iv = interval_min.clamp(5, 10080);
+    let ntp_url = format!("http://{host}:{port}/ISAPI/System/time/ntpServers/1");
+    let ntp_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><NTPServer version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>1</id><addressingFormatType>hostname</addressingFormatType><hostName>{srv}</hostName><portNo>{p}</portNo><synchronizeInterval>{iv}</synchronizeInterval></NTPServer>"#
+    );
+    let r2 = send_with_auth(
+        &client,
+        Method::PUT,
+        &ntp_url,
+        username,
+        password,
+        Some(ntp_xml),
+        Some("application/xml"),
+    )
+    .await?;
+    if !r2.status().is_success() {
+        return Err(format!("ISAPI cấu hình NTPServer HTTP {}", r2.status().as_u16()));
+    }
+    Ok(format!("Đã bật NTP tự động ({srv}:{p}, chu kỳ {iv} phút, TZ={tz})"))
+}
+
+/// Lists HDD health/capacity status via Hikvision ISAPI (`/ISAPI/ContentMgmt/Storage/hdd`).
+pub async fn get_hdd_status(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/ContentMgmt/Storage/hdd");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI Storage/hdd HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.unwrap_or_default();
+    let mut out = Vec::new();
+    for block in xml.split("<hdd>").skip(1) {
+        out.push(serde_json::json!({
+            "id": extract_xml_tag(block, "id"),
+            "name": extract_xml_tag(block, "hddName"),
+            "status": extract_xml_tag(block, "status"),
+            "capacity_mb": extract_xml_tag(block, "capacity").parse::<u64>().unwrap_or(0),
+            "free_mb": extract_xml_tag(block, "freeSpace").parse::<u64>().unwrap_or(0),
+            "type": extract_xml_tag(block, "hddType"),
+        }));
+    }
+    Ok(out)
+}
+
+/// Formats an HDD on Hikvision NVR/DVR (`PUT /ISAPI/ContentMgmt/Storage/hdd/{id}/format`).
+pub async fn format_hdd(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    hdd_id: &str,
+) -> Result<String, String> {
+    let client = build_http_client(10000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/ContentMgmt/Storage/hdd/{hdd_id}/format");
+    let resp = send_with_auth(
+        &client,
+        Method::PUT,
+        &url,
+        username,
+        password,
+        Some(String::new()),
+        Some("application/xml"),
+    )
+    .await?;
+    if resp.status().is_success() {
+        Ok(format!("Đã gửi lệnh format ổ cứng #{hdd_id} trên đầu thu {host}"))
+    } else {
+        Err(format!("ISAPI format HDD HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Reads DDNS client settings via ISAPI (`/ISAPI/System/Network/DDNS/1`).
+pub async fn get_ddns(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let client = build_http_client(3000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/System/Network/DDNS/1");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI DDNS GET HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.unwrap_or_default();
+    Ok(serde_json::json!({
+        "enabled": extract_xml_tag(&xml, "enabled").eq_ignore_ascii_case("true"),
+        "provider": extract_xml_tag(&xml, "provider"),
+        "server_address": extract_xml_tag(&xml, "serverAddress"),
+        "hostname": extract_xml_tag(&xml, "hostName"),
+        "username": extract_xml_tag(&xml, "userName"),
+    }))
+}
+
+/// Writes DDNS client settings via ISAPI (`/ISAPI/System/Network/DDNS/1`).
+pub async fn set_ddns(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    enabled: bool,
+    provider: &str,
+    hostname: &str,
+    ddns_user: &str,
+    ddns_pass: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/System/Network/DDNS/1");
+    let en = if enabled { "true" } else { "false" };
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><DDNS version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>1</id><enabled>{en}</enabled><provider>{provider}</provider><hostName>{hostname}</hostName><userName>{ddns_user}</userName><password>{ddns_pass}</password></DDNS>"#
+    );
+    let resp = send_with_auth(
+        &client,
+        Method::PUT,
+        &url,
+        username,
+        password,
+        Some(xml),
+        Some("application/xml"),
+    )
+    .await?;
+    if resp.status().is_success() {
+        Ok(format!("Đã cập nhật DDNS ({provider} / {hostname}, enabled={en})"))
+    } else {
+        Err(format!("ISAPI DDNS PUT HTTP {}", resp.status().as_u16()))
+    }
+}
+

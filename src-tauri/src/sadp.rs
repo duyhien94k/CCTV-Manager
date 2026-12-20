@@ -49,6 +49,12 @@ pub struct SadpModifyNetworkRequest {
     pub username: String,
     pub password: String,
     pub bind_ip: Option<String>,
+    #[serde(default)]
+    pub rtsp_port: Option<u16>,
+    #[serde(default)]
+    pub command_port: Option<u16>,
+    #[serde(default)]
+    pub https_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,11 +220,15 @@ pub fn sadp_discover_devices(
         r#"<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:{onvif_uuid}</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>"#
     );
     let onvif_mcast: SocketAddr = "239.255.255.250:3702".parse().unwrap();
+    let sadp_bcast: SocketAddr = "255.255.255.255:37020".parse().unwrap();
+    let dhip_bcast: SocketAddr = "255.255.255.255:37810".parse().unwrap();
 
     for _round in 0..2 {
         for sock in &sockets {
             let _ = sock.send_to(sadp_probe.as_bytes(), sadp_mcast);
+            let _ = sock.send_to(sadp_probe.as_bytes(), sadp_bcast);
             let _ = sock.send_to(&dhip_pkt, dhip_mcast);
+            let _ = sock.send_to(&dhip_pkt, dhip_bcast);
             let _ = sock.send_to(onvif_probe.as_bytes(), onvif_mcast);
         }
         std::thread::sleep(Duration::from_millis(120));
@@ -322,6 +332,8 @@ pub fn sadp_discover_devices(
                         let dhcp = ipv4["DhcpEnable"].as_bool().unwrap_or(false);
                         let mac = val["params"]["mac"]
                             .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| val["mac"].as_str())
                             .unwrap_or("")
                             .to_uppercase();
                         let model = dev["DeviceType"]
@@ -334,10 +346,14 @@ pub fn sadp_discover_devices(
                         let http_port = dev["HttpPort"].as_u64().unwrap_or(80) as u16;
                         let command_port = dev["Port"].as_u64().unwrap_or(37777) as u16;
                         let rtsp_port = dev["RtspPort"].as_u64().unwrap_or(554) as u16;
-                        let dev_type = dev["DeviceClass"]
-                            .as_str()
-                            .unwrap_or("IPC/NVR")
-                            .to_string();
+                        let raw_dev_class = dev["DeviceClass"].as_str().unwrap_or("");
+                        let dev_type = if raw_dev_class.eq_ignore_ascii_case("TS") {
+                            "PoE Switch".to_string()
+                        } else if !raw_dev_class.is_empty() {
+                            raw_dev_class.to_string()
+                        } else {
+                            "IPC/NVR".to_string()
+                        };
                         let init_val = dev["Init"].as_i64().unwrap_or(1);
                         let activated = init_val != 0;
                         let vendor = dev["Vendor"].as_str().unwrap_or("").to_lowercase();
@@ -598,48 +614,96 @@ pub async fn sadp_modify_network(req: SadpModifyNetworkRequest) -> Result<String
             ));
         }
 
-        // Cross-subnet DHIP Multicast modify packet
+        // Cross-subnet DHIP Multicast + Broadcast modify packet with reply check
+        let mut dev_info = serde_json::json!({
+            "HttpPort": http_port,
+            "IPv4Address": {
+                "DhcpEnable": req.dhcp,
+                "IPAddress": req.new_ip.trim(),
+                "SubnetMask": mask,
+                "DefaultGateway": gw
+            }
+        });
+        if let Some(rp) = req.rtsp_port.filter(|&p| p > 0) {
+            dev_info["RtspPort"] = serde_json::json!(rp);
+        }
+        if let Some(cp) = req.command_port.filter(|&p| p > 0) {
+            dev_info["Port"] = serde_json::json!(cp);
+        }
         let dhip_json = serde_json::json!({
             "method": "DHDiscover.modify",
             "params": {
                 "mac": req.mac.to_lowercase(),
                 "userName": user,
                 "password": req.password,
-                "deviceInfo": {
-                    "IPv4Address": {
-                        "DhcpEnable": req.dhcp,
-                        "IPAddress": req.new_ip.trim(),
-                        "SubnetMask": mask,
-                        "DefaultGateway": gw
-                    }
-                }
+                "deviceInfo": dev_info
             }
         })
         .to_string();
         let pkt = build_dhip_packet(dhip_json.as_bytes());
         let bind_c = req.bind_ip.clone();
-        let sent = tokio::task::spawn_blocking(move || {
+        let dhip_res = tokio::task::spawn_blocking(move || {
             let (addrs, _) = build_bind_addrs(bind_c.as_deref());
             let mcast: SocketAddr = "239.255.255.250:37810".parse().unwrap();
-            let mut ok = false;
+            let bcast: SocketAddr = "255.255.255.255:37810".parse().unwrap();
+            let mut socks = Vec::new();
+            let mut sent_any = false;
             for a in addrs {
                 if let Ok(s) = UdpSocket::bind(a) {
                     let _ = s.set_broadcast(true);
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
                     if s.send_to(&pkt, mcast).is_ok() {
-                        ok = true;
+                        sent_any = true;
+                    }
+                    let _ = s.send_to(&pkt, bcast);
+                    socks.push(s);
+                }
+            }
+            if !sent_any {
+                return Err("Không gửi được gói DHIP UDP".to_string());
+            }
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            let mut buf = [0u8; 4096];
+            while Instant::now() < deadline {
+                for s in &socks {
+                    if let Ok((len, _)) = s.recv_from(&mut buf) {
+                        let raw = String::from_utf8_lossy(&buf[..len]);
+                        if let Some(js) = raw.find('{') {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw[js..]) {
+                                if let Some(ok_flag) = v["result"].as_bool() {
+                                    return Ok(Some((ok_flag, raw[js..].to_string())));
+                                }
+                            }
+                        }
                     }
                 }
             }
-            ok
+            Ok(None)
         })
         .await
-        .unwrap_or(false);
-        if sent {
-            return Ok(format!(
-                "Đã gửi gói DHIP Multicast đổi IP ({} → {}). Hãy bấm Quét lại sau 3 giây để xác nhận!",
-                req.current_ip,
-                if req.dhcp { "DHCP" } else { req.new_ip.trim() }
-            ));
+        .unwrap_or_else(|e| Err(e.to_string()));
+        match dhip_res {
+            Ok(Some((true, _))) => {
+                return Ok(format!(
+                    "Đã đổi IP thành công qua DHIP ({} → {})!",
+                    req.current_ip,
+                    if req.dhcp { "DHCP" } else { req.new_ip.trim() }
+                ));
+            }
+            Ok(Some((false, raw))) => {
+                return Err(format!(
+                    "Thiết bị Dahua/IMOU từ chối đổi IP qua DHIP (kiểm tra mật khẩu/chính sách bảo mật): {}",
+                    raw.chars().take(120).collect::<String>()
+                ));
+            }
+            Ok(None) => {
+                return Ok(format!(
+                    "Đã gửi gói DHIP đổi IP ({} → {}) nhưng chưa nhận phản hồi xác nhận — hãy bấm Quét lại sau 3 giây để kiểm tra!",
+                    req.current_ip,
+                    if req.dhcp { "DHCP" } else { req.new_ip.trim() }
+                ));
+            }
+            Err(_) => {}
         }
         return Err("Không đổi được IP thiết bị Dahua/IMOU (kiểm tra tài khoản/mật khẩu hoặc cùng lớp mạng).".to_string());
     }
@@ -685,6 +749,9 @@ pub async fn sadp_batch_modify_ip(req: SadpBatchIpRequest) -> Result<Vec<SadpAct
             username: req.username.clone(),
             password: req.password.clone(),
             bind_ip: req.bind_ip.clone(),
+            rtsp_port: None,
+            command_port: None,
+            https_port: None,
         };
         match sadp_modify_network(single).await {
             Ok(msg) => results.push(SadpActionOutcome {

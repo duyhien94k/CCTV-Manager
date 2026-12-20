@@ -369,6 +369,25 @@ pub async fn reboot_poe_port_shared(
         .build()
         .map_err(|e| e.to_string())?;
 
+    let model_l = sw.model.to_lowercase();
+    if brand_l.contains("dahua") || brand_l.contains("kb") || model_l.contains("cs4") || model_l.contains("dh-cs") {
+        match drivers::dahua_ts_switch::power_cycle_poe_port(
+            &sw.ip,
+            sw.http_port,
+            sw.use_https,
+            &sw.username,
+            &sw.password,
+            port_no,
+            2500,
+        )
+        .await
+        {
+            Ok(msg) => return Ok(msg),
+            Err(e) if e != "NOT_TSP_SWITCH" => return Err(e),
+            Err(_) => {} // Fall through to classic Dahua CGI below
+        }
+    }
+
     let candidates: Vec<(&str, String)> = if brand_l.contains("hik") {
         vec![
             ("PUT", format!("/ISAPI/ContentMgmt/PoE/ports/{port_no}/reboot")),
@@ -429,8 +448,8 @@ pub async fn reboot_poe_port_shared(
         }
     }
 
-    Ok(format!(
-        "Switch {} ({}) dùng giao diện Web quản trị riêng — hãy mở Web Switch để thao tác trực tiếp cổng PoE #{port_no}.",
+    Err(format!(
+        "Không reset được cổng PoE #{port_no} trên {} ({}) — kiểm tra tài khoản/mật khẩu hoặc mở Web Switch để thao tác trực tiếp.",
         sw.name, sw.ip
     ))
 }
@@ -484,7 +503,7 @@ pub async fn nvr_quick_action_shared(
     let now_local = Local::now();
     let isapi_time_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><Time version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><timeMode>manual</timeMode><localTime>{}</localTime></Time>"#,
-        now_local.format("%Y-%m-%dT%H:%M:%S+07:00")
+        now_local.format("%Y-%m-%dT%H:%M:%S%:z")
     );
     let dahua_time = now_local.format("%Y-%m-%d%%20%H:%M:%S").to_string();
 

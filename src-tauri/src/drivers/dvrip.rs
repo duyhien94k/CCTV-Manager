@@ -195,3 +195,109 @@ pub fn ptz_control_sync(cam: &Camera, cmd: &PtzCommand) -> Result<String, String
     let _ = read_dvrip_response(&mut stream);
     Ok(format!("DVRIP PTZ: {dvrip_cmd} (CH{})", ch + 1))
 }
+
+const MSG_CONFIG_SET: u16 = 1040;
+const MSG_CONFIG_GET: u16 = 1042;
+const MSG_SYSINFO_REQ: u16 = 1020;
+
+fn dvrip_login_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> Result<(TcpStream, u32), String> {
+    let p = if port == 0 || port == 554 { 34567 } else { port };
+    let target = format!("{}:{p}", host.trim());
+    let addr = target
+        .to_socket_addrs()
+        .map_err(|e| format!("DVRIP địa chỉ lỗi: {e}"))?
+        .next()
+        .ok_or_else(|| "Không phân giải được địa chỉ DVRIP".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1500))
+        .map_err(|e| format!("DVRIP không kết nối được cổng {p}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+
+    let user = if username.trim().is_empty() { "admin" } else { username.trim() };
+    let login_json = serde_json::json!({
+        "EncryptType": "MD5",
+        "LoginType": "DVRIP-Web",
+        "PassWord": sofia_hash(password),
+        "UserName": user
+    })
+    .to_string();
+    stream
+        .write_all(&build_dvrip_packet(0, 0, MSG_LOGIN_REQ2, &login_json))
+        .map_err(|e| format!("DVRIP gửi login lỗi: {e}"))?;
+    let (session_id, login_val) = read_dvrip_response(&mut stream)?;
+    let ret = login_val["Ret"].as_i64().unwrap_or(0);
+    if ret != 100 && session_id == 0 {
+        return Err(format!("DVRIP đăng nhập thất bại (Ret={ret})"));
+    }
+    Ok((stream, session_id))
+}
+
+/// Reads a named DVRIP JSON config section (e.g. `SystemInfo`, `StorageInfo`, `NetWork.NetNTP`, `ChannelTitle`).
+pub fn get_config_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    config_name: &str,
+) -> Result<serde_json::Value, String> {
+    let (mut stream, session_id) = dvrip_login_sync(host, port, username, password)?;
+    let msg_id = if config_name == "SystemInfo" { MSG_SYSINFO_REQ } else { MSG_CONFIG_GET };
+    let req = serde_json::json!({
+        "Name": config_name,
+        "SessionID": format!("0x{:08x}", session_id)
+    })
+    .to_string();
+    stream
+        .write_all(&build_dvrip_packet(session_id, 1, msg_id, &req))
+        .map_err(|e| format!("DVRIP gửi getConfig lỗi: {e}"))?;
+    let (_, val) = read_dvrip_response(&mut stream)?;
+    Ok(val)
+}
+
+/// Configures Internet NTP sync on legacy XMeye / Xiongmai DVR/XVR over TCP 34567 (no IE ActiveX needed).
+pub fn set_ntp_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    ntp_host: &str,
+    ntp_port: u16,
+    interval_min: u32,
+    timezone_idx: i32,
+) -> Result<String, String> {
+    let (mut stream, session_id) = dvrip_login_sync(host, port, username, password)?;
+    let srv = if ntp_host.trim().is_empty() { "vn.pool.ntp.org" } else { ntp_host.trim() };
+    let p = if ntp_port == 0 { 123 } else { ntp_port };
+    let req = serde_json::json!({
+        "Name": "NetWork.NetNTP",
+        "NetWork.NetNTP": {
+            "Enable": true,
+            "Server": {
+                "Address": "0x00000000",
+                "Anonymity": false,
+                "Name": srv,
+                "Port": p
+            },
+            "TimeZone": timezone_idx,
+            "UpdatePeriod": interval_min.clamp(5, 10080)
+        },
+        "SessionID": format!("0x{:08x}", session_id)
+    })
+    .to_string();
+    stream
+        .write_all(&build_dvrip_packet(session_id, 1, MSG_CONFIG_SET, &req))
+        .map_err(|e| format!("DVRIP gửi NetNTP lỗi: {e}"))?;
+    let (_, val) = read_dvrip_response(&mut stream)?;
+    let ret = val["Ret"].as_i64().unwrap_or(0);
+    if ret == 100 {
+        Ok(format!("Đã bật NTP tự động ({srv}:{p}) qua DVRIP TCP 34567"))
+    } else {
+        Err(format!("DVRIP từ chối cấu hình NetNTP (Ret={ret})"))
+    }
+}
+

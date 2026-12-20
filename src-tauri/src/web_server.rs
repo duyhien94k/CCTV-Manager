@@ -607,11 +607,42 @@ self.addEventListener('fetch', e => {
             } else {
                 format!("{user}:{pass}@")
             };
-            let (main_rtsp, sub_rtsp, proto) = if b_low.contains("hik") || b_low.contains("hilook") || b_low.contains("ezviz") {
+            let (main_rtsp, sub_rtsp, proto) = if b_low.contains("hik") || b_low.contains("hilook") {
                 (
                     format!("rtsp://{auth}{ip}:{rtsp_port}/Streaming/Channels/101"),
                     format!("rtsp://{auth}{ip}:{rtsp_port}/Streaming/Channels/102"),
                     "isapi",
+                )
+            } else if b_low.contains("ezviz") {
+                (
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/h264/ch1/main/av_stream"),
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/h264/ch1/sub/av_stream"),
+                    "isapi",
+                )
+            } else if b_low.contains("xmeye") || b_low.contains("icsee") || b_low.contains("dvrip") {
+                let dp = if rtsp_port == 554 { 34567 } else { rtsp_port };
+                (
+                    format!("dvrip://{auth}{ip}:{dp}?channel=0&subtype=0"),
+                    format!("dvrip://{auth}{ip}:{dp}?channel=0&subtype=1"),
+                    "dvrip",
+                )
+            } else if b_low.contains("tapo") {
+                (
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/stream1"),
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/stream2"),
+                    "onvif",
+                )
+            } else if b_low.contains("unv") || b_low.contains("uniview") {
+                (
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/unicast/c1/s0/live"),
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/unicast/c1/s1/live"),
+                    "onvif",
+                )
+            } else if b_low.contains("hi3510") || b_low.contains("danale") || b_low.contains("zesic") || b_low.contains("j-tech") || b_low.contains("zosi") {
+                (
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/11"),
+                    format!("rtsp://{auth}{ip}:{rtsp_port}/12"),
+                    "hi3510",
                 )
             } else {
                 (
@@ -657,6 +688,290 @@ self.addEventListener('fetch', e => {
                 Err(e) => {
                     let out = json!({"ok": false, "error": e}).to_string();
                     send_bytes(&mut stream, "500 Internal Server Error", "application/json", out.as_bytes()).await;
+                }
+            }
+        }
+
+        ("POST", "/api/cameras/save") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let ip = v["ip"].as_str().unwrap_or("").trim().to_string();
+            let mut main_rtsp = v["main_rtsp"].as_str().unwrap_or("").trim().to_string();
+            let mut sub_rtsp = v["sub_rtsp"].as_str().unwrap_or("").trim().to_string();
+            if ip.is_empty() && main_rtsp.is_empty() {
+                let out = json!({"ok": false, "error": "Cần nhập IP hoặc URL RTSP"}).to_string();
+                send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            }
+            let brand = v["brand"].as_str().unwrap_or("ONVIF").to_string();
+            let user = v["username"].as_str().unwrap_or("admin").to_string();
+            let pass = v["password"].as_str().unwrap_or("").to_string();
+            let port = v["port"].as_u64().unwrap_or(554) as u16;
+            let http_port = v["onvif_port"].as_u64().unwrap_or(80) as u16;
+            let ch = v["channel"].as_u64().unwrap_or(1).max(1) as u16;
+            if main_rtsp.is_empty() {
+                let auth = if pass.is_empty() { String::new() } else { format!("{user}:{pass}@") };
+                let bl = brand.to_lowercase();
+                let (m, s) = if bl.contains("hik") || bl.contains("hilook") {
+                    (format!("rtsp://{auth}{ip}:{port}/Streaming/Channels/{ch}01"), format!("rtsp://{auth}{ip}:{port}/Streaming/Channels/{ch}02"))
+                } else if bl.contains("ezviz") {
+                    (format!("rtsp://{auth}{ip}:{port}/h264/ch{ch}/main/av_stream"), format!("rtsp://{auth}{ip}:{port}/h264/ch{ch}/sub/av_stream"))
+                } else if bl.contains("xmeye") || bl.contains("icsee") || bl.contains("dvrip") {
+                    let dp = if port == 554 { 34567 } else { port };
+                    let c0 = ch.saturating_sub(1);
+                    (format!("dvrip://{auth}{ip}:{dp}?channel={c0}&subtype=0"), format!("dvrip://{auth}{ip}:{dp}?channel={c0}&subtype=1"))
+                } else if bl.contains("tapo") {
+                    (format!("rtsp://{auth}{ip}:{port}/stream1"), format!("rtsp://{auth}{ip}:{port}/stream2"))
+                } else if bl.contains("unv") || bl.contains("uniview") {
+                    (format!("rtsp://{auth}{ip}:{port}/unicast/c{ch}/s0/live"), format!("rtsp://{auth}{ip}:{port}/unicast/c{ch}/s1/live"))
+                } else if bl.contains("hi3510") || bl.contains("danale") || bl.contains("zesic") || bl.contains("j-tech") || bl.contains("zosi") {
+                    (format!("rtsp://{auth}{ip}:{port}/11"), format!("rtsp://{auth}{ip}:{port}/12"))
+                } else {
+                    (format!("rtsp://{auth}{ip}:{port}/cam/realmonitor?channel={ch}&subtype=0"), format!("rtsp://{auth}{ip}:{port}/cam/realmonitor?channel={ch}&subtype=1"))
+                };
+                main_rtsp = m;
+                if sub_rtsp.is_empty() { sub_rtsp = s; }
+            }
+            let id = v["id"].as_str().filter(|s| !s.trim().is_empty()).map(|s| s.to_string())
+                .unwrap_or_else(|| format!("cam_{}", &uuid::Uuid::new_v4().to_string()[..8]));
+            let cam = Camera {
+                id,
+                name: v["name"].as_str().filter(|s| !s.trim().is_empty()).map(|s| s.to_string()).unwrap_or_else(|| format!("{brand} {ip}")),
+                brand,
+                model: v["model"].as_str().unwrap_or("").to_string(),
+                ip,
+                port,
+                onvif_port: http_port,
+                username: user,
+                password: pass,
+                main_rtsp,
+                sub_rtsp,
+                use_tcp: v["use_tcp"].as_bool().unwrap_or(true),
+                stream_profile: v["stream_profile"].as_str().unwrap_or("sub").to_string(),
+                group_name: v["group_name"].as_str().unwrap_or("Mobile").to_string(),
+                nvr_id: v["nvr_id"].as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+                channel: ch,
+                recording_mode: v["recording_mode"].as_str().unwrap_or("off").to_string(),
+                ai_enabled: v["ai_enabled"].as_bool().unwrap_or(false),
+                status: "online".to_string(),
+                serial: v["serial"].as_str().unwrap_or("").to_string(),
+                mac: v["mac"].as_str().unwrap_or("").to_string(),
+                role: v["role"].as_str().unwrap_or("normal").to_string(),
+                ptz_supported: v["ptz_supported"].as_bool().unwrap_or(true),
+                onvif_pullpoint: v["onvif_pullpoint"].as_bool().unwrap_or(false),
+                control_protocol: v["control_protocol"].as_str().unwrap_or("auto").to_string(),
+                created_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            };
+            match db.upsert_camera(&cam) {
+                Ok(_) => {
+                    let _ = media.sync_camera_to_go2rtc(&cam).await;
+                    let out = json!({"ok": true, "camera": cam.id, "message": format!("Đã lưu camera {}", cam.name)}).to_string();
+                    send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+            }
+        }
+
+        ("POST", "/api/cameras/delete") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let id = v["id"].as_str().unwrap_or("").trim();
+            if id.is_empty() {
+                let out = json!({"ok": false, "error": "Thiếu ID camera"}).to_string();
+                send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            }
+            media.stop_recording(id);
+            match db.delete_camera(id) {
+                Ok(_) => {
+                    let out = json!({"ok": true, "message": "Đã xóa camera"}).to_string();
+                    send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+            }
+        }
+
+        ("POST", "/api/field/nvr-ntp") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let nvr_id = v["nvr_id"].as_str().unwrap_or("");
+            let ntp_host = v["ntp_host"].as_str().unwrap_or("vn.pool.ntp.org");
+            let ntp_port = v["ntp_port"].as_u64().unwrap_or(123) as u16;
+            let interval = v["interval_min"].as_u64().unwrap_or(60) as u32;
+            let tz = v["timezone"].as_str().unwrap_or("CST-7:00:00");
+            let Some(nvr) = db.list_nvrs().unwrap_or_default().into_iter().find(|n| n.id == nvr_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy đầu thu"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            let bl = nvr.brand.to_lowercase();
+            let res = if bl.contains("hik") || bl.contains("hilook") || bl.contains("ezviz") {
+                crate::drivers::hikvision_isapi::set_ntp_config(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ntp_host, ntp_port, interval, tz).await
+            } else if bl.contains("xmeye") || bl.contains("icsee") || bl.contains("dvrip") {
+                let h = nvr.host.clone();
+                let u = nvr.username.clone();
+                let p = nvr.password.clone();
+                let s = ntp_host.to_string();
+                let port = nvr.server_port;
+                tokio::task::spawn_blocking(move || {
+                    crate::drivers::dvrip::set_ntp_sync(&h, port, &u, &p, &s, ntp_port, interval, 22)
+                }).await.unwrap_or_else(|e| Err(e.to_string()))
+            } else {
+                crate::drivers::dahua_cgi::set_ntp_config(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ntp_host, ntp_port, interval).await
+            };
+            match res {
+                Ok(msg) => {
+                    let out = json!({"ok": true, "message": msg}).to_string();
+                    send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                }
+            }
+        }
+
+        ("POST", "/api/field/nvr-hdd") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let nvr_id = v["nvr_id"].as_str().unwrap_or("");
+            let action = v["action"].as_str().unwrap_or("status");
+            let Some(nvr) = db.list_nvrs().unwrap_or_default().into_iter().find(|n| n.id == nvr_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy đầu thu"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            let bl = nvr.brand.to_lowercase();
+            let payload = if action == "format" {
+                if !v["confirm"].as_bool().unwrap_or(false) {
+                    json!({"ok": false, "error": "Cần confirm=true để format ổ cứng!"})
+                } else if bl.contains("hik") || bl.contains("hilook") {
+                    let hdd_id = v["hdd_id"].as_str().unwrap_or("1");
+                    match crate::drivers::hikvision_isapi::format_hdd(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, hdd_id).await {
+                        Ok(msg) => json!({"ok": true, "message": msg}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    }
+                } else {
+                    json!({"ok": false, "error": "Format HDD hiện chỉ hỗ trợ Hikvision ISAPI; hãng khác hãy mở Web/IE đầu thu."})
+                }
+            } else if bl.contains("hik") || bl.contains("hilook") {
+                match crate::drivers::hikvision_isapi::get_hdd_status(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(hdds) => json!({"ok": true, "hdds": hdds}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            } else if bl.contains("xmeye") || bl.contains("dvrip") || bl.contains("icsee") {
+                let h = nvr.host.clone();
+                let u = nvr.username.clone();
+                let p = nvr.password.clone();
+                let port = nvr.server_port;
+                match tokio::task::spawn_blocking(move || crate::drivers::dvrip::get_config_sync(&h, port, &u, &p, "StorageInfo")).await.unwrap_or_else(|e| Err(e.to_string())) {
+                    Ok(data) => json!({"ok": true, "raw": data}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            } else {
+                match crate::drivers::dahua_cgi::get_hdd_status(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(raw) => json!({"ok": true, "raw": raw}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            };
+            let code = if payload["ok"].as_bool().unwrap_or(false) { "200 OK" } else { "400 Bad Request" };
+            send_bytes(&mut stream, code, "application/json; charset=utf-8", payload.to_string().as_bytes()).await;
+        }
+
+        ("POST", "/api/field/nvr-ddns") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let nvr_id = v["nvr_id"].as_str().unwrap_or("");
+            let action = v["action"].as_str().unwrap_or("get");
+            let Some(nvr) = db.list_nvrs().unwrap_or_default().into_iter().find(|n| n.id == nvr_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy đầu thu"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            let bl = nvr.brand.to_lowercase();
+            let payload = if action == "set" {
+                let en = v["enabled"].as_bool().unwrap_or(true);
+                let prov = v["provider"].as_str().unwrap_or("NO-IP");
+                let host = v["hostname"].as_str().unwrap_or("");
+                let u = v["ddns_user"].as_str().unwrap_or("");
+                let p = v["ddns_pass"].as_str().unwrap_or("");
+                let res = if bl.contains("hik") || bl.contains("hilook") {
+                    crate::drivers::hikvision_isapi::set_ddns(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, en, prov, host, u, p).await
+                } else {
+                    crate::drivers::dahua_cgi::set_ddns(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, en, prov, host, u, p).await
+                };
+                match res { Ok(m) => json!({"ok": true, "message": m}), Err(e) => json!({"ok": false, "error": e}) }
+            } else if bl.contains("hik") || bl.contains("hilook") {
+                match crate::drivers::hikvision_isapi::get_ddns(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(d) => json!({"ok": true, "ddns": d}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            } else {
+                match crate::drivers::dahua_cgi::get_ddns(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(raw) => json!({"ok": true, "raw": raw}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            };
+            let code = if payload["ok"].as_bool().unwrap_or(false) { "200 OK" } else { "400 Bad Request" };
+            send_bytes(&mut stream, code, "application/json; charset=utf-8", payload.to_string().as_bytes()).await;
+        }
+
+        ("POST", "/api/field/nvr-xvr-mode") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let nvr_id = v["nvr_id"].as_str().unwrap_or("");
+            let action = v["action"].as_str().unwrap_or("get");
+            let Some(nvr) = db.list_nvrs().unwrap_or_default().into_iter().find(|n| n.id == nvr_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy đầu thu"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            let payload = if action == "set" {
+                let ch = v["channel"].as_u64().unwrap_or(1).max(1) as u16;
+                let mode = v["mode"].as_str().unwrap_or("IP");
+                match crate::drivers::dahua_cgi::set_xvr_channel_type(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ch, mode).await {
+                    Ok(m) => json!({"ok": true, "message": m}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            } else {
+                match crate::drivers::dahua_cgi::get_xvr_channel_types(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
+                    Ok(chs) => json!({"ok": true, "channels": chs}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            };
+            let code = if payload["ok"].as_bool().unwrap_or(false) { "200 OK" } else { "400 Bad Request" };
+            send_bytes(&mut stream, code, "application/json; charset=utf-8", payload.to_string().as_bytes()).await;
+        }
+
+        ("POST", "/api/field/switch-overview") => {
+            let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            let switch_id = v["switch_id"].as_str().unwrap_or("");
+            let switches: Vec<PoeSwitchDevice> = db.get_kv("poe_switches");
+            let Some(sw) = switches.into_iter().find(|x| x.id == switch_id) else {
+                let out = json!({"ok": false, "error": "Không tìm thấy Switch PoE"}).to_string();
+                send_bytes(&mut stream, "404 Not Found", "application/json; charset=utf-8", out.as_bytes()).await;
+                return;
+            };
+            match crate::drivers::dahua_ts_switch::DahuaTsSwitchClient::login(
+                &sw.ip, sw.http_port, sw.use_https, &sw.username, &sw.password,
+            ).await {
+                Ok(cli) => {
+                    let ov = cli.get_switch_overview().await;
+                    cli.logout().await;
+                    match ov {
+                        Ok(info) => {
+                            let out = json!({"ok": true, "overview": info}).to_string();
+                            send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
+                        }
+                        Err(e) => {
+                            let out = json!({"ok": false, "error": e}).to_string();
+                            send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let out = json!({"ok": false, "error": e}).to_string();
+                    send_bytes(&mut stream, "400 Bad Request", "application/json; charset=utf-8", out.as_bytes()).await;
                 }
             }
         }
@@ -970,7 +1285,23 @@ const WEB_APP_HTML: &str = r##"<!doctype html>
 
     <div class="fcard">
       <h3><span class="h3t"><svg class="ico"><use href="#ic-nvr"/></svg>Đầu thu NVR/DVR (Quản lý không cần IE)</span><button class="btn btn-ico" style="padding:4px 9px" onclick="loadFieldInfra()"><svg class="ico"><use href="#ic-refresh"/></svg>Tải lại</button></h3>
+      <div class="lux-item" style="margin-bottom:10px">
+        <div style="font-weight:700;color:var(--gold);margin-bottom:6px">+ Thêm Camera Thủ Công (Đa Hãng)</div>
+        <div class="frow">
+          <input id="camAddIp" placeholder="IP camera (VD: 192.168.1.64)" style="flex:1;min-width:130px" />
+          <select id="camAddBrand" style="max-width:130px">
+            <option>Hikvision</option><option>Dahua</option><option>KBVision</option><option>IMOU</option>
+            <option>EZVIZ</option><option>XMeye</option><option>Tapo</option><option>Uniview</option><option>Hi3510</option>
+          </select>
+          <input id="camAddUser" value="admin" placeholder="User" style="max-width:95px" />
+          <input id="camAddPass" type="password" placeholder="Mật khẩu" style="max-width:120px" />
+          <input id="camAddPort" type="number" value="554" placeholder="Port" style="max-width:74px" />
+          <input id="camAddCh" type="number" value="1" placeholder="CH" style="max-width:56px" />
+          <button class="btn primary" onclick="camAddManual()">+ Lưu</button>
+        </div>
+      </div>
       <div id="ftNvrList" style="display:flex;flex-direction:column;gap:8px;font-size:12px">Đang tải...</div>
+      <pre id="ftInfraOut" style="display:none;background:var(--item);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:11px;white-space:pre-wrap;margin-top:8px;max-height:220px;overflow:auto"></pre>
     </div>
 
     <div class="fcard">
@@ -1506,6 +1837,33 @@ async function sadpRunBatch() {
 
 if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
 
+function escH(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function showInfraOut(txt) {
+  const el = document.getElementById('ftInfraOut');
+  el.style.display = 'block';
+  el.textContent = txt;
+}
+async function camAddManual() {
+  const ip = document.getElementById('camAddIp').value.trim();
+  if (!ip) return notify('Nhập IP camera trước');
+  const payload = {
+    ip,
+    brand: document.getElementById('camAddBrand').value,
+    username: document.getElementById('camAddUser').value.trim() || 'admin',
+    password: document.getElementById('camAddPass').value,
+    port: Number(document.getElementById('camAddPort').value) || 554,
+    channel: Number(document.getElementById('camAddCh').value) || 1,
+  };
+  try {
+    const r = await fetch('/api/cameras/save', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify(payload) });
+    const d = await r.json();
+    notify(d.ok ? d.message : (d.error || 'Lỗi lưu camera'));
+    if (d.ok) { document.getElementById('camAddIp').value = ''; loadInfo(); }
+  } catch { notify('Lỗi kết nối máy chủ'); }
+}
+
 async function loadFieldInfra() {
   try {
     const r = await fetch('/api/field/infra', { headers: headers() });
@@ -1518,11 +1876,15 @@ async function loadFieldInfra() {
     } else {
       nvrEl.innerHTML = d.nvrs.map(n => `
         <div class="lux-item" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center">
-          <div><b>${n.name}</b> <span style="color:var(--gold)">[${n.brand}]</span><div style="font-size:11px;color:var(--muted)">${n.host}:${n.http_port} · ${n.channel_count} kênh · ${n.status}</div></div>
+          <div><b>${escH(n.name)}</b> <span style="color:var(--gold)">[${escH(n.brand)}]</span><div style="font-size:11px;color:var(--muted)">${escH(n.host)}:${escH(n.http_port)} · ${escH(n.channel_count)} kênh · ${escH(n.status)}</div></div>
           <div class="frow">
-            <button class="btn" onclick="ftNvrAct('${n.id}','check')">Kiểm tra</button>
-            <button class="btn" onclick="ftNvrAct('${n.id}','sync_time')">Đồng bộ giờ</button>
-            <button class="btn" style="border-color:var(--danger);color:var(--danger)" onclick="ftNvrAct('${n.id}','reboot')">Reboot</button>
+            <button class="btn" onclick="ftNvrAct('${escH(n.id)}','check')">Kiểm tra</button>
+            <button class="btn" onclick="ftNvrAct('${escH(n.id)}','sync_time')">Đồng bộ giờ</button>
+            <button class="btn" onclick="ftNvrNtp('${escH(n.id)}')">Bật NTP</button>
+            <button class="btn" onclick="ftNvrHdd('${escH(n.id)}')">HDD</button>
+            <button class="btn" onclick="ftNvrDdns('${escH(n.id)}')">DDNS</button>
+            <button class="btn" onclick="ftNvrXvr('${escH(n.id)}')">XVR IP/Analog</button>
+            <button class="btn" style="border-color:var(--danger);color:var(--danger)" onclick="ftNvrAct('${escH(n.id)}','reboot')">Reboot</button>
           </div>
         </div>`).join('');
     }
@@ -1535,15 +1897,59 @@ async function loadFieldInfra() {
         let btns = '';
         for (let p = 1; p <= count; p++) {
           const note = (sw.port_notes && sw.port_notes[String(p)]) || '';
-          btns += `<button class="pbtn ${note ? 'used' : ''}" onclick="ftPoeReboot('${sw.id}','${sw.name.replace(/'/g,'')}',${p})"><b>P${p}</b><div style="font-size:9.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${note || 'Trống'}</div></button>`;
+          btns += `<button class="pbtn ${note ? 'used' : ''}" onclick="ftPoeReboot('${escH(sw.id)}','${escH(String(sw.name || '').replace(/'/g,''))}',${p})"><b>P${p}</b><div style="font-size:9.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(note || 'Trống')}</div></button>`;
         }
         return `<div class="lux-item">
-          <div style="margin-bottom:8px"><b>${sw.name}</b> <span style="color:var(--gold);font-family:monospace">${sw.ip}</span> <span style="color:var(--muted);font-size:11px">· ${sw.brand} · ${count} cổng · ${sw.poe_budget_w}W</span></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div><b>${escH(sw.name)}</b> <span style="color:var(--gold);font-family:monospace">${escH(sw.ip)}</span> <span style="color:var(--muted);font-size:11px">· ${escH(sw.brand)} · ${count} cổng · ${escH(sw.poe_budget_w)}W</span></div>
+            <button class="btn" onclick="ftSwOverview('${escH(sw.id)}')">Đọc PoE/Cloud</button>
+          </div>
           <div class="ports-grid">${btns}</div>
         </div>`;
       }).join('');
     }
   } catch { notify('Không tải được danh sách hạ tầng'); }
+}
+
+async function ftNvrNtp(nvrId) {
+  const ntp_host = prompt('Máy chủ NTP (phòng hết pin CMOS):', 'vn.pool.ntp.org');
+  if (!ntp_host) return;
+  try {
+    const r = await fetch('/api/field/nvr-ntp', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, ntp_host:ntp_host.trim(), interval_min:60}) });
+    const d = await r.json();
+    notify(d.ok ? d.message : (d.error || 'Lỗi bật NTP'));
+  } catch { notify('Lỗi kết nối NTP'); }
+}
+async function ftNvrHdd(nvrId) {
+  try {
+    const r = await fetch('/api/field/nvr-hdd', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'status'}) });
+    const d = await r.json();
+    showInfraOut(d.ok ? JSON.stringify(d.hdds || d.raw, null, 2) : ('Lỗi HDD: ' + d.error));
+  } catch { notify('Lỗi đọc HDD'); }
+}
+async function ftNvrDdns(nvrId) {
+  try {
+    const r = await fetch('/api/field/nvr-ddns', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'get'}) });
+    const d = await r.json();
+    showInfraOut(d.ok ? JSON.stringify(d.ddns || d.raw, null, 2) : ('Lỗi DDNS: ' + d.error));
+  } catch { notify('Lỗi đọc DDNS'); }
+}
+async function ftNvrXvr(nvrId) {
+  try {
+    const r = await fetch('/api/field/nvr-xvr-mode', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'get'}) });
+    const d = await r.json();
+    showInfraOut(d.ok ? JSON.stringify(d.channels, null, 2) : ('Lỗi XVR Mode: ' + d.error));
+  } catch { notify('Lỗi đọc chế độ XVR'); }
+}
+async function ftSwOverview(swId) {
+  notify('Đang đọc Switch PoE (Dahua CS/TS)...');
+  try {
+    const r = await fetch('/api/field/switch-overview', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({switch_id:swId}) });
+    const d = await r.json();
+    if (!d.ok) { showInfraOut('Lỗi Switch: ' + d.error); return; }
+    const o = d.overview;
+    showInfraOut(`Switch ${o.model} (${o.firmware})\nPoE: ${o.used_power_w ?? '-'} / ${o.total_power_w ?? '-'} W\nUptime: ${Math.floor((o.uptime_sec||0)/86400)}d ${Math.floor(((o.uptime_sec||0)%86400)/3600)}h\nCloud: enable=${o.cloud_enable} state=${o.cloud_state} · NTP=${o.ntp_enable}`);
+  } catch { notify('Lỗi đọc Switch'); }
 }
 
 async function ftScanPorts() {

@@ -10,6 +10,7 @@
 
 pub mod ai_plugin;
 pub mod dahua_cgi;
+pub mod dahua_ts_switch;
 pub mod digest;
 pub mod dvrip;
 pub mod external_plugin;

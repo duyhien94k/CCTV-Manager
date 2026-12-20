@@ -255,3 +255,179 @@ pub async fn capture_snapshot(cam: &Camera) -> Result<Vec<u8>, String> {
     }
     Ok(bytes.to_vec())
 }
+
+/// Reads current device clock via Dahua CGI (`global.cgi?action=getCurrentTime`).
+pub async fn get_time_info(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let client = build_http_client(3000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/global.cgi?action=getCurrentTime");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua getCurrentTime HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp.text().await.unwrap_or_default();
+    Ok(serde_json::json!({
+        "protocol": "dahua_cgi",
+        "local_time": parse_kv_line(&body, "result"),
+    }))
+}
+
+/// Enables automatic Internet NTP sync on Dahua / KBVision / IMOU devices.
+pub async fn set_ntp_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    ntp_host: &str,
+    ntp_port: u16,
+    interval_min: u32,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let srv = if ntp_host.trim().is_empty() {
+        "vn.pool.ntp.org"
+    } else {
+        ntp_host.trim()
+    };
+    let p = if ntp_port == 0 { 123 } else { ntp_port };
+    let iv = interval_min.clamp(5, 10080);
+    let url = format!(
+        "http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&NTP.Enable=true&NTP.Address={srv}&NTP.Port={p}&NTP.UpdatePeriod={iv}"
+    );
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if body.to_lowercase().contains("error") {
+            return Err(format!("Dahua CGI từ chối cấu hình NTP: {}", body.trim()));
+        }
+        Ok(format!("Đã bật NTP tự động ({srv}:{p}, chu kỳ {iv} phút) qua Dahua CGI"))
+    } else {
+        Err(format!("Dahua NTP HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Reads HDD status via Dahua CGI (`storageDevice.cgi?action=getDeviceAllInfo`).
+pub async fn get_hdd_status(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/storageDevice.cgi?action=getDeviceAllInfo");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua storageDevice HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+/// Reads DDNS settings via Dahua CGI (`configManager.cgi?action=getConfig&name=DDNS`).
+pub async fn get_ddns(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(3000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=DDNS");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua DDNS GET HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+/// Updates DDNS client config via Dahua CGI.
+pub async fn set_ddns(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    enabled: bool,
+    provider: &str,
+    hostname: &str,
+    ddns_user: &str,
+    ddns_pass: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let en = if enabled { "true" } else { "false" };
+    let url = format!(
+        "http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&DDNS[0].Enable={en}&DDNS[0].Protocol={provider}&DDNS[0].HostName={hostname}&DDNS[0].UserName={ddns_user}&DDNS[0].Password={ddns_pass}"
+    );
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if body.to_lowercase().contains("error") {
+            return Err(format!("Dahua CGI từ chối DDNS: {}", body.trim()));
+        }
+        Ok(format!("Đã cập nhật DDNS ({provider} / {hostname}, enabled={en})"))
+    } else {
+        Err(format!("Dahua DDNS SET HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Reads XVR channel mode (`HDCVI`/`AHD`/`TVI`/`CVBS`/`IP`/`Auto`) via Dahua CGI.
+pub async fn get_xvr_channel_types(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<Vec<(u16, String)>, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=ChannelType");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua ChannelType GET HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let mut out = Vec::new();
+    for line in body.lines() {
+        if let Some(rest) = line.strip_prefix("table.ChannelType[") {
+            if let Some((idx_s, val)) = rest.split_once("].Type=") {
+                if let Ok(idx0) = idx_s.parse::<u16>() {
+                    out.push((idx0 + 1, val.trim().to_string()));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Switches an XVR channel mode (`HDCVI`, `AHD`, `TVI`, `CVBS`, `IP`, `Auto`).
+/// Note: many XVR firmwares require a reboot after switching Analog <-> IP.
+pub async fn set_xvr_channel_type(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel_1based: u16,
+    mode: &str,
+) -> Result<String, String> {
+    let client = build_http_client(4000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let idx0 = channel_1based.saturating_sub(1);
+    let url = format!(
+        "http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&ChannelType[{idx0}].Type={mode}"
+    );
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if body.to_lowercase().contains("error") {
+            return Err(format!("Dahua XVR từ chối đổi chế độ kênh #{channel_1based}: {}", body.trim()));
+        }
+        Ok(format!("Đã chuyển kênh #{channel_1based} sang {mode} (lưu ý: một số đầu XVR cần khởi động lại để áp dụng)"))
+    } else {
+        Err(format!("Dahua ChannelType SET HTTP {}", resp.status().as_u16()))
+    }
+}
+

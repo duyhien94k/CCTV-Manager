@@ -103,8 +103,12 @@ class NativeSadpEngine(private val context: Context) {
                             if (dev != null) {
                                 val ipv4 = dev.optJSONObject("IPv4Address")
                                 val ip = ipv4?.optString("IPAddress", "")?.ifEmpty { srcIp } ?: srcIp
-                                val mac = params.optString("mac", "").uppercase()
+                                val mac = params.optString("mac", "")
+                                    .ifEmpty { root.optString("mac", "") }
+                                    .uppercase()
                                 val model = dev.optString("DeviceType", dev.optString("MachineName", "Dahua"))
+                                val rawClass = dev.optString("DeviceClass", "")
+                                val devType = if (rawClass.equals("TS", true)) "PoE Switch" else rawClass.ifEmpty { "IPC/NVR" }
                                 val brand = if (model.uppercase().startsWith("IPC-")) "IMOU" else "Dahua"
                                 val key = mac.ifEmpty { ip }
                                 found[key] = JSONObject().apply {
@@ -112,6 +116,7 @@ class NativeSadpEngine(private val context: Context) {
                                     put("protocol", "DHIP")
                                     put("brand", brand)
                                     put("model", model)
+                                    put("device_type", devType)
                                     put("ip", ip)
                                     put("subnet_mask", ipv4?.optString("SubnetMask", "255.255.255.0") ?: "255.255.255.0")
                                     put("gateway", ipv4?.optString("DefaultGateway", "") ?: "")
