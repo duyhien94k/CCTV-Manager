@@ -1,6 +1,9 @@
 # CCTV Manager (Tauri v2 · Rust · Multi-Channel VMS)
 
-> **Hệ thống quản lý camera an ninh đa hãng (Multi-Channel VMS)** mã nguồn mở phát hành theo giấy phép **GNU GPLv3 (`GPL-3.0-or-later`)**, xây dựng trên lõi **Tauri v2 (Rust)** kết hợp **React + TypeScript + Tailwind CSS**, đồng bộ kèm **Mobile PWA** và **Ứng dụng Android Native (Kotlin)**.
+> **Hệ thống quản lý camera an ninh đa hãng (Multi-Channel VMS)** mã nguồn mở phát hành theo giấy phép **GNU GPLv3 (`GPL-3.0-or-later`)**, xây dựng trên lõi **Tauri v2 (Rust)** kết hợp **React + TypeScript + Tailwind CSS**, đồng bộ kèm **Mobile PWA (GitHub Pages & LAN)** và **Ứng dụng Android Native (Kotlin)**.
+>
+> 🌐 **Mở ngay Web App / PWA Bộ Công cụ KTV Offline & Xem từ xa:** [https://duyhien94k.github.io/CCTV-Manager/](https://duyhien94k.github.io/CCTV-Manager/)  
+> 📦 **Tải bản cài đặt (Windows Setup / Android APK / Linux / macOS):** [GitHub Releases](https://github.com/duyhien94k/CCTV-Manager/releases)
 
 ---
 
@@ -42,8 +45,9 @@ Ghi hình 24/7 **luôn giữ nguyên luồng H.265 gốc (`-c:v copy`)** để t
   - **Plugin AI Cục bộ tùy chọn (Opt-in):** `YOLOX Nano` (DirectML GPU) + `MediaPipe Pose 33 khớp` phát hiện té ngã, chỉ tải khi người dùng chủ động chọn cài.
   - Vẽ vùng cấm **ROI / Tripwire / Privacy Mask**, tích hợp **Gemini Vision 2 tầng**, **Telegram Bot `/pair`**, răn đe chủ động (còi hú, TTS tiếng Việt, Spot Monitor) và **Bản đồ E-Map**.
 
-### 6. Mobile PWA, Ứng dụng Android Native, MCP Server & Phân quyền Phiên bản
-- **Mobile PWA (`:8088`):** Đồng bộ giao diện Cyber-Radar, hỗ trợ xem trực tiếp, PTZ, Bộ Công cụ Thi công & SADP Tools ngay trên điện thoại iOS/Android trong LAN hoặc qua VPN (Tailscale / WireGuard).
+### 6. GitHub Pages PWA, Mobile PWA LAN, Ứng dụng Android Native, MCP & Phân quyền
+- **GitHub Pages Field Toolkit & Remote PWA ([duyhien94k.github.io/CCTV-Manager](https://duyhien94k.github.io/CCTV-Manager/)):** Cài trực tiếp lên màn hình chính iOS/Android, chạy **100% Offline** bộ công cụ kỹ thuật viên (Ổ cứng/Băng thông, PoE/Sụt áp 12V/48V, FOV/DORI IEC 62676-4, Biên bản A4 & Checklist 10 mục, Bảng tra RTSP/Port), đồng thời hỗ trợ kết nối từ xa qua **HTTPS Tunnel** (Cloudflare Tunnel / Tailscale Serve) để xem Live WebRTC/fMP4, PTZ và quét SADP/Port từ xa qua PC! Tự động triển khai qua [.github/workflows/pages.yml](./.github/workflows/pages.yml).
+- **Mobile PWA LAN tích hợp sẵn (`:8088`):** Chạy ngay trên máy tính CCTV Manager để xem mượt trong mạng LAN không cần Internet.
 - **Ứng dụng Android Native (`mobile-android/`):** Ứng dụng Kotlin đi kèm động cơ **Native Android SADP/DHIP/ONVIF Multicast** chạy trực tiếp trên điện thoại cho kỹ thuật viên hiện trường, kèm workflow tự động build APK trên GitHub Actions ([.github/workflows/release.yml](./.github/workflows/release.yml)).
 - **MCP JSON-RPC HTTP Server (`:3840/mcp`):** Hỗ trợ tự sinh Bearer Token an toàn cho AI Agent (`camera_status`, `camera_snapshot`, `camera_ptz`).
 - **Tự đóng gói Phiên bản theo Quyền (Role Editions):** Xuất nhanh 3 phiên bản **Operator** (Chỉ xem), **Manager** (Xem lại + PTZ) và **Administrator** (Toàn quyền) — tự động ẩn/tắt các tính năng ngoài quyền để giao diện gọn nhẹ, an toàn vận hành.

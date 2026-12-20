@@ -123,7 +123,7 @@ async fn handle_client(
     }
 
     if method == "OPTIONS" {
-        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, X-Access-Pin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n";
+        let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, X-Access-Pin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\n\r\n";
         let _ = stream.write_all(resp.as_bytes()).await;
         return;
     }

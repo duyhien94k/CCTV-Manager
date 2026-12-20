@@ -1,0 +1,26 @@
+{
+  "name": "CCTV Manager · Field Toolkit & Remote PWA",
+  "short_name": "CCTV Manager",
+  "description": "Bộ công cụ kỹ thuật viên CCTV 100% Offline (Ổ cứng, PoE/Sụt áp, FOV/DORI, Biên bản A4, RTSP) & Kết nối Giám sát từ xa HTTPS cho CCTV Manager.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080d18",
+  "theme_color": "#2563eb",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "./icon-dark.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-light.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

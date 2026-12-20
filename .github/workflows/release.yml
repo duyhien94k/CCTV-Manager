@@ -65,6 +65,20 @@ jobs:
         run: |
           cargo build --release --bins
 
+      - name: Build Windows Inno Setup Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if ($iscc) {
+            & $iscc installer\CCTV-Manager-Setup.iss
+          } else {
+            Write-Host "ISCC not found, skipping Inno Setup packaging"
+          }
+
       - name: Package Release Artifacts
         shell: bash
         run: |
@@ -73,6 +87,12 @@ jobs:
              "release-assets/cctv-driver-worker-${{ matrix.os_tag }}${{ matrix.ext }}"
           cp "src-tauri/target/release/cctv-super-tauri${{ matrix.ext }}" \
              "release-assets/CCTV-Manager-${{ matrix.os_tag }}${{ matrix.ext }}"
+          if [ -f "src-tauri/target/release/WebView2Loader.dll" ]; then
+            cp "src-tauri/target/release/WebView2Loader.dll" "release-assets/WebView2Loader.dll"
+          fi
+          if ls dist-installer/CCTV-Manager-Setup-*.exe 1> /dev/null 2>&1; then
+            cp dist-installer/CCTV-Manager-Setup-*.exe release-assets/
+          fi
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
