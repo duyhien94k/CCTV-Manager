@@ -17,6 +17,8 @@ pub mod external_plugin;
 pub mod hi3510_cgi;
 pub mod hikvision_isapi;
 pub mod sd_playback;
+pub mod snmp;
+pub mod unv_lapi;
 
 use crate::drivers::digest::{build_digest_header, parse_digest_challenge};
 use crate::models::{AutoProbeResult, Camera, DetectedLens, PtzCommand};

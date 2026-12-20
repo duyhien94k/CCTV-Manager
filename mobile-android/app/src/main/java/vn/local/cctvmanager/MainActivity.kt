@@ -101,6 +101,26 @@ class MainActivity : AppCompatActivity() {
             NativeDeviceClient.nvrGetP2pJson(brand, ip, port, user, pass)
 
         @JavascriptInterface
+        fun nvrSetDdns(brand: String, ip: String, port: Int, user: String, pass: String, enabled: Boolean, provider: String, hostname: String, ddnsUser: String, ddnsPass: String): String =
+            NativeDeviceClient.nvrSetDdnsJson(brand, ip, port, user, pass, enabled, provider, hostname, ddnsUser, ddnsPass)
+
+        @JavascriptInterface
+        fun nvrSetOsd(brand: String, ip: String, port: Int, user: String, pass: String, channel: Int, name: String): String =
+            NativeDeviceClient.nvrSetOsdJson(brand, ip, port, user, pass, channel, name)
+
+        @JavascriptInterface
+        fun nvrMuteBuzzer(brand: String, ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.nvrMuteBuzzerJson(brand, ip, port, user, pass)
+
+        @JavascriptInterface
+        fun nvrGetEncode(brand: String, ip: String, port: Int, user: String, pass: String, channel: Int): String =
+            NativeDeviceClient.nvrGetEncodeJson(brand, ip, port, user, pass, channel)
+
+        @JavascriptInterface
+        fun nvrGetLogs(brand: String, ip: String, port: Int, user: String, pass: String): String =
+            NativeDeviceClient.nvrGetLogsJson(brand, ip, port, user, pass)
+
+        @JavascriptInterface
         fun openServerUrl(url: String) {
             runOnUiThread { webView.loadUrl(url) }
         }

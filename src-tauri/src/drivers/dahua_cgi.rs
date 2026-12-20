@@ -501,4 +501,153 @@ pub async fn get_network_ports(
     Ok(format!("{net}\n{rtsp}"))
 }
 
+/// Silences active Dahua/KBVision/XVR buzzer or alarm output via CGI.
+pub async fn mute_buzzer(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let urls = [
+        format!("http://{host}:{port}/cgi-bin/alarm.cgi?action=stopAlarm"),
+        format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&AlarmOut[0].Mode=0"),
+        format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&Alarm[0].BuzzerEnable=false"),
+    ];
+    for url in urls {
+        if let Ok(resp) = send_with_auth(&client, Method::GET, &url, username, password, None, None).await {
+            if resp.status().is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                if !body.to_lowercase().contains("error") {
+                    return Ok(format!("Đã gửi lệnh tắt còi bíp / reset báo động trên {host} (Dahua CGI)"));
+                }
+            }
+        }
+    }
+    Err("Đầu thu Dahua/KBVision không hỗ trợ tắt còi qua CGI.".to_string())
+}
+
+/// Reads recent system logs via Dahua CGI (`log.cgi?action=startFind` + `doFind`).
+pub async fn get_system_logs(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    max_results: u16,
+) -> Result<String, String> {
+    let client = build_http_client(5000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let start_url = format!("http://{host}:{port}/cgi-bin/log.cgi?action=startFind");
+    let r1 = send_with_auth(&client, Method::GET, &start_url, username, password, None, None).await?;
+    if !r1.status().is_success() {
+        return Err(format!("Dahua log startFind HTTP {}", r1.status().as_u16()));
+    }
+    let t1 = r1.text().await.unwrap_or_default();
+    let token = t1
+        .lines()
+        .find_map(|l| l.strip_prefix("token=").map(|s| s.trim().to_string()))
+        .ok_or_else(|| "Dahua log.cgi không trả về token".to_string())?;
+    let count = max_results.clamp(1, 50);
+    let do_url = format!("http://{host}:{port}/cgi-bin/log.cgi?action=doFind&token={token}&count={count}");
+    let r2 = send_with_auth(&client, Method::GET, &do_url, username, password, None, None).await?;
+    let body = r2.text().await.unwrap_or_default();
+    let stop_url = format!("http://{host}:{port}/cgi-bin/log.cgi?action=stopFind&token={token}");
+    let _ = send_with_auth(&client, Method::GET, &stop_url, username, password, None, None).await;
+    Ok(body)
+}
+
+/// Reads Encode settings for a Dahua channel via CGI.
+pub async fn get_encode_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel_1based: u16,
+) -> Result<String, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let idx0 = channel_1based.saturating_sub(1);
+    let url = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=Encode[{idx0}]");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua Encode GET HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+/// Updates video codec (`H.264`/`H.265`) and/or bitrate on a Dahua MainFormat[0] channel.
+pub async fn set_encode_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel_1based: u16,
+    codec: Option<&str>,
+    bitrate_kbps: Option<u32>,
+) -> Result<String, String> {
+    let client = build_http_client(4500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let idx0 = channel_1based.saturating_sub(1);
+    let mut parts = Vec::new();
+    if let Some(c) = codec {
+        let c_norm = if c.contains("265") { "H.265" } else { "H.264" };
+        parts.push(format!("Encode[{idx0}].MainFormat[0].Video.Compression={c_norm}"));
+    }
+    if let Some(br) = bitrate_kbps {
+        parts.push(format!("Encode[{idx0}].MainFormat[0].Video.BitRate={}", br.clamp(128, 16384)));
+    }
+    if parts.is_empty() {
+        return Err("Chưa truyền tham số codec hoặc bitrate cần đổi.".to_string());
+    }
+    let url = format!(
+        "http://{host}:{port}/cgi-bin/configManager.cgi?action=setConfig&{}",
+        parts.join("&")
+    );
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if body.to_lowercase().contains("error") {
+            return Err(format!("Dahua CGI từ chối Encode: {}", body.trim()));
+        }
+        Ok(format!("Đã cập nhật Encode kênh #{channel_1based} qua Dahua CGI"))
+    } else {
+        Err(format!("Dahua Encode SET HTTP {}", resp.status().as_u16()))
+    }
+}
+
+/// Lists device user accounts via Dahua CGI (`userManager.cgi?action=getUserInfoAll`).
+pub async fn get_users(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/userManager.cgi?action=getUserInfoAll");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua userManager HTTP {}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+/// Exports full config backup text via Dahua CGI (`configManager.cgi?action=getConfig&name=All`).
+pub async fn backup_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<Vec<u8>, String> {
+    let client = build_http_client(12000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/cgi-bin/configManager.cgi?action=getConfig&name=All");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("Dahua backup HTTP {}", resp.status().as_u16()));
+    }
+    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+}
+
 

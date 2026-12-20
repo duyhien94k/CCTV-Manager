@@ -223,6 +223,13 @@ pub fn sadp_discover_devices(
     let sadp_bcast: SocketAddr = "255.255.255.255:37020".parse().unwrap();
     let dhip_bcast: SocketAddr = "255.255.255.255:37810".parse().unwrap();
 
+    // 4. XMEye / iCSee / Xiongmai DVRIP UDP Discovery (UDP 34569, msg_id=1530)
+    let mut xmeye_pkt = vec![0u8; 20];
+    xmeye_pkt[0] = 0xFF; // head flag
+    xmeye_pkt[14] = 0xFA; // 1530 LE low byte
+    xmeye_pkt[15] = 0x05; // 1530 LE high byte
+    let xmeye_bcast: SocketAddr = "255.255.255.255:34569".parse().unwrap();
+
     for _round in 0..2 {
         for sock in &sockets {
             let _ = sock.send_to(sadp_probe.as_bytes(), sadp_mcast);
@@ -230,6 +237,7 @@ pub fn sadp_discover_devices(
             let _ = sock.send_to(&dhip_pkt, dhip_mcast);
             let _ = sock.send_to(&dhip_pkt, dhip_bcast);
             let _ = sock.send_to(onvif_probe.as_bytes(), onvif_mcast);
+            let _ = sock.send_to(&xmeye_pkt, xmeye_bcast);
         }
         std::thread::sleep(Duration::from_millis(120));
     }
@@ -393,6 +401,63 @@ pub fn sadp_discover_devices(
                                 rtsp_port,
                                 dhcp,
                                 activated,
+                            },
+                        );
+                        continue;
+                    }
+
+                    // B2. XMEye / iCSee / Xiongmai DVRIP NetWork.NetCommon discovery reply
+                    let xm = &val["NetWork.NetCommon"];
+                    if xm.is_object() {
+                        let decode_ip = |v: &serde_json::Value| -> String {
+                            let s = v.as_str().unwrap_or("").trim();
+                            if s.contains('.') {
+                                return s.to_string();
+                            }
+                            if let Some(hex_s) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                                if let Ok(n) = u32::from_str_radix(hex_s, 16) {
+                                    let b = n.to_le_bytes();
+                                    return format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]);
+                                }
+                            }
+                            String::new()
+                        };
+                        let ip_d = decode_ip(&xm["HostIP"]);
+                        let ip = if ip_d.is_empty() { src_ip.clone() } else { ip_d };
+                        let mask_d = decode_ip(&xm["Submask"]);
+                        let mask = if mask_d.is_empty() { "255.255.255.0".to_string() } else { mask_d };
+                        let gw = decode_ip(&xm["GateWay"]);
+                        let mac = xm["MAC"].as_str().unwrap_or("").to_uppercase();
+                        let serial = xm["SN"].as_str().unwrap_or("").to_string();
+                        let model = xm["HostName"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("XMEye / DVRIP")
+                            .to_string();
+                        let http_port = xm["HttpPort"].as_u64().unwrap_or(80) as u16;
+                        let tcp_port = xm["TCPPort"].as_u64().unwrap_or(34567) as u16;
+                        let key = if !mac.is_empty() { mac.clone() } else { ip.clone() };
+                        found.insert(
+                            key.clone(),
+                            SadpDevice {
+                                id: key,
+                                protocol: "DVRIP".to_string(),
+                                brand: "XMEye".to_string(),
+                                model,
+                                device_type: "DVR/IPC".to_string(),
+                                same_subnet: is_same_slash24(&ip, &local_ips),
+                                already_saved: existing_ips.iter().any(|e| e == &ip),
+                                ip,
+                                subnet_mask: mask,
+                                gateway: gw,
+                                mac,
+                                serial,
+                                firmware: String::new(),
+                                http_port,
+                                command_port: tcp_port,
+                                rtsp_port: 554,
+                                dhcp: false,
+                                activated: true,
                             },
                         );
                         continue;
@@ -708,7 +773,45 @@ pub async fn sadp_modify_network(req: SadpModifyNetworkRequest) -> Result<String
         return Err("Không đổi được IP thiết bị Dahua/IMOU (kiểm tra tài khoản/mật khẩu hoặc cùng lớp mạng).".to_string());
     }
 
-    Err("Thiết bị ONVIF này cần mở Web cấu hình trực tiếp để đổi IP tĩnh.".to_string())
+    // 3. ONVIF SOAP fallback (same subnet): SetNetworkInterfaces + optional SetNetworkProtocols
+    let user = if req.username.trim().is_empty() { "admin" } else { req.username.trim() };
+    let mut onvif_msgs = Vec::new();
+    match crate::onvif::set_network_interfaces(
+        req.current_ip.trim(),
+        http_port,
+        user,
+        &req.password,
+        req.dhcp,
+        req.new_ip.trim(),
+        mask,
+    )
+    .await
+    {
+        Ok(m) => onvif_msgs.push(m),
+        Err(e) => {
+            return Err(format!(
+                "Không đổi được IP thiết bị ONVIF ({}) — kiểm tra tài khoản/mật khẩu hoặc mở Web cấu hình trực tiếp: {e}",
+                req.current_ip
+            ));
+        }
+    }
+    if req.rtsp_port.is_some() || req.https_port.is_some() {
+        let target_ip = if req.dhcp { req.current_ip.trim() } else { req.new_ip.trim() };
+        if let Ok(pm) = crate::onvif::set_network_protocols(
+            target_ip,
+            http_port,
+            user,
+            &req.password,
+            Some(http_port),
+            req.https_port,
+            req.rtsp_port,
+        )
+        .await
+        {
+            onvif_msgs.push(pm);
+        }
+    }
+    Ok(onvif_msgs.join(" · "))
 }
 
 /// Batch sequential IP assignment (`start_ip`, `.start+1`, `.start+2`, ...).

@@ -59,10 +59,20 @@ class NativeSadpEngine(private val context: Context) {
             val dhipProbe = buildDhipPacket("""{"method":"DHDiscover.search","params":{"mac":"","uni":1}}""")
             val onvifProbe = """<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:${UUID.randomUUID()}</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04/discovery</w:To><w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>""".toByteArray()
 
+            val bcast = InetAddress.getByName("255.255.255.255")
+            val xmeyeProbe = ByteArray(20).apply {
+                this[0] = 0xFF.toByte()
+                this[14] = 0xFA.toByte()
+                this[15] = 0x05.toByte()
+            }
+
             repeat(2) {
                 runCatching { sock.send(DatagramPacket(sadpProbe, sadpProbe.size, mcast, 37020)) }
+                runCatching { sock.send(DatagramPacket(sadpProbe, sadpProbe.size, bcast, 37020)) }
                 runCatching { sock.send(DatagramPacket(dhipProbe, dhipProbe.size, mcast, 37810)) }
+                runCatching { sock.send(DatagramPacket(dhipProbe, dhipProbe.size, bcast, 37810)) }
                 runCatching { sock.send(DatagramPacket(onvifProbe, onvifProbe.size, mcast, 3702)) }
+                runCatching { sock.send(DatagramPacket(xmeyeProbe, xmeyeProbe.size, bcast, 34569)) }
                 Thread.sleep(120)
             }
 
@@ -100,6 +110,7 @@ class NativeSadpEngine(private val context: Context) {
                             val root = JSONObject(js)
                             val params = root.optJSONObject("params")
                             val dev = params?.optJSONObject("deviceInfo")
+                            val xm = root.optJSONObject("NetWork.NetCommon")
                             if (dev != null) {
                                 val ipv4 = dev.optJSONObject("IPv4Address")
                                 val ip = ipv4?.optString("IPAddress", "")?.ifEmpty { srcIp } ?: srcIp
@@ -126,6 +137,33 @@ class NativeSadpEngine(private val context: Context) {
                                     put("http_port", dev.optInt("HttpPort", 80))
                                     put("dhcp", ipv4?.optBoolean("DhcpEnable", false) ?: false)
                                     put("activated", dev.optInt("Init", 1) != 0)
+                                }
+                            } else if (xm != null) {
+                                fun decodeIp(s: String): String {
+                                    val t = s.trim()
+                                    if (t.contains('.')) return t
+                                    val hx = t.removePrefix("0x").removePrefix("0X")
+                                    val n = hx.toLongOrNull(16) ?: return ""
+                                    return "${n and 0xFF}.${(n shr 8) and 0xFF}.${(n shr 16) and 0xFF}.${(n shr 24) and 0xFF}"
+                                }
+                                val ip = decodeIp(xm.optString("HostIP", "")).ifEmpty { srcIp }
+                                val mac = xm.optString("MAC", "").uppercase()
+                                val key = mac.ifEmpty { ip }
+                                found[key] = JSONObject().apply {
+                                    put("id", key)
+                                    put("protocol", "DVRIP")
+                                    put("brand", "XMEye")
+                                    put("model", xm.optString("HostName", "XMEye / DVRIP").ifEmpty { "XMEye / DVRIP" })
+                                    put("device_type", "DVR/IPC")
+                                    put("ip", ip)
+                                    put("subnet_mask", decodeIp(xm.optString("Submask", "")).ifEmpty { "255.255.255.0" })
+                                    put("gateway", decodeIp(xm.optString("GateWay", "")))
+                                    put("mac", mac)
+                                    put("serial", xm.optString("SN", ""))
+                                    put("firmware", "")
+                                    put("http_port", xm.optInt("HttpPort", 80))
+                                    put("dhcp", false)
+                                    put("activated", true)
                                 }
                             }
                         }

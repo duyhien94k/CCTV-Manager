@@ -1,7 +1,7 @@
 {
   "name": "cctv-manager",
   "private": true,
-  "version": "2.1.3",
+  "version": "2.1.4",
   "author": "duyhien94k@gmail.com",
   "license": "GPL-3.0-or-later",
   "type": "module",

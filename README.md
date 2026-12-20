@@ -141,6 +141,18 @@ cargo deny check licenses
 
 ---
 
+## Cập nhật v2.1.4
+
+- **SNMPv2c (`RFC 3621` `POWER-ETHERNET-MIB`) & Auto-Watchdog PoE (`drivers/snmp.rs`, `field_tools.rs`):** Tự reset cổng PoE khi camera mất phản hồi TCP theo ngưỡng lỗi, có cooldown & giới hạn số lần/giờ để tránh lặp vô hạn khi đứt cáp; fallback SNMP khi Switch không hỗ trợ HTTP/TSP.
+- **Quét XMEye UDP `34569` & UNV LAPI (`sadp.rs`, `NativeSadpEngine.kt`, `drivers/unv_lapi.rs`):** Hỗ trợ dò thiết bị Xiongmai/XMEye qua broadcast UDP `34569` (`NetWork.NetCommon`) trên cả PC và Android; thêm driver thuần Rust cho Uniview LAPI (`/LAPI/V1.0/...`).
+- **ONVIF SOAP ghi cấu hình (`onvif.rs`):** Bổ sung `SetNetworkInterfaces`, `SetNetworkProtocols`, `SetNTP` + `SetSystemDateAndTime` làm fallback đổi IP/cổng/NTP chuẩn ONVIF.
+- **Quản trị đầu thu nâng cao & tự chữa pin CMOS:** Tắt còi bíp (Buzzer), đọc System Log, đọc/ghi Encode (Codec/Bitrate), danh sách User, sao lưu cấu hình (Backup) qua ISAPI/CGI/DVRIP; kiểm tra định kỳ lệch giờ / pin CMOS và tự đồng bộ + bật NTP. Bổ sung form ghi **DDNS / XVR IP↔Analog / OSD / Tắt còi / Encode / Log** trên app Android.
+- **Adapter UI dùng chung (`pwa/cctv-shared.js`, `scripts/sync_shared_ui.sh`):** Hợp nhất tiện ích thoát XSS, tính ổ cứng/PoE, phiên đăng nhập và backup JSON giữa PWA, LAN Web App và Android Assets.
+- **Tách quyền Viewer / Admin & bỏ `?pin=` trên URL (`web_server.rs`, `models.rs`, `pwa/index.html`):** Đăng nhập qua `POST /api/auth/login` nhận session token (`Authorization: Bearer` + cookie `HttpOnly; SameSite=Lax`); chặn quyền `403` đối với Viewer trên mọi API ghi/reset/format.
+- **Topology thật & Rollback cấu hình:** API lưu liên kết `Camera ↔ Cổng Switch PoE ↔ Kênh NVR` (`/api/field/topology`) và snapshot tự động trước khi ghi cấu hình đầu thu để khôi phục nhanh (`/api/field/snapshots`, `/api/field/rollback`).
+
+---
+
 ## Tuyên bố Pháp lý & Nhãn hiệu (Legal & Trademark Notice)
 
 - **CCTV Manager** phát hành theo giấy phép **GNU General Public License v3.0 (`GPL-3.0-or-later`)** — xem [LICENSE](./LICENSE) và [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md).

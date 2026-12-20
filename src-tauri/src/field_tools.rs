@@ -448,8 +448,29 @@ pub async fn reboot_poe_port_shared(
         }
     }
 
+    // SNMPv2c (RFC 3621 POWER-ETHERNET-MIB) fallback when community is configured
+    if !sw.snmp_community.trim().is_empty() {
+        match drivers::snmp::snmp_power_cycle_port(
+            &sw.ip,
+            sw.snmp_port,
+            &sw.snmp_community,
+            port_no,
+            2500,
+        )
+        .await
+        {
+            Ok(msg) => return Ok(msg),
+            Err(e) => {
+                return Err(format!(
+                    "Không reset được cổng PoE #{port_no} trên {} ({}) — HTTP/TSP lỗi và SNMP lỗi: {e}",
+                    sw.name, sw.ip
+                ));
+            }
+        }
+    }
+
     Err(format!(
-        "Không reset được cổng PoE #{port_no} trên {} ({}) — kiểm tra tài khoản/mật khẩu hoặc mở Web Switch để thao tác trực tiếp.",
+        "Không reset được cổng PoE #{port_no} trên {} ({}) — kiểm tra tài khoản/mật khẩu, cấu hình SNMP community hoặc mở Web Switch để thao tác trực tiếp.",
         sw.name, sw.ip
     ))
 }
@@ -800,4 +821,264 @@ pub fn export_site_handover_html(
     let path_str = file_path.to_string_lossy().to_string();
     let _ = platform::open_url(&path_str);
     Ok(path_str)
+}
+
+pub fn record_audit_shared(db: &Database, action: &str, target: &str, ok: bool, detail: &str) {
+    let mut logs: Vec<serde_json::Value> = db.get_kv("audit_logs");
+    logs.insert(
+        0,
+        serde_json::json!({
+            "ts": Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            "action": action,
+            "target": target,
+            "ok": ok,
+            "detail": detail.chars().take(160).collect::<String>(),
+        }),
+    );
+    if logs.len() > 200 {
+        logs.truncate(200);
+    }
+    let _ = db.set_kv("audit_logs", &logs);
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WatchdogRuntimeState {
+    pub consec_fails: u32,
+    pub last_reboot_epoch: u64,
+    pub reboots_recent: Vec<u64>,
+    pub last_check_ts: String,
+    pub last_status: String,
+}
+
+static WATCHDOG_STATE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, WatchdogRuntimeState>>,
+> = std::sync::OnceLock::new();
+
+fn now_epoch_sec() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn get_watchdog_states() -> std::collections::HashMap<String, WatchdogRuntimeState> {
+    WATCHDOG_STATE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Checks all enabled PoE Auto-Watchdog rules and power-cycles hung ports with cooldown & hourly cap.
+pub async fn run_poe_watchdog_tick(db: &Database) -> Vec<serde_json::Value> {
+    let rules: Vec<crate::models::PoeWatchdogRule> = db.get_kv("poe_watchdog_rules");
+    let mut events = Vec::new();
+    let now_ts = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let now_ep = now_epoch_sec();
+
+    for rule in rules.into_iter().filter(|r| r.enabled) {
+        let ip = rule.target_ip.trim().to_string();
+        if ip.is_empty() || rule.switch_id.trim().is_empty() || rule.switch_port == 0 {
+            continue;
+        }
+        let ip_c = ip.clone();
+        let alive = tokio::task::spawn_blocking(move || {
+            for p in [554u16, 80, 8000, 37777, 34567] {
+                if onvif::check_tcp_port(&ip_c, p, 450) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+
+        let should_reboot = {
+            let map = WATCHDOG_STATE
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+            let Ok(mut guard) = map.lock() else { continue };
+            let st = guard.entry(rule.id.clone()).or_default();
+            st.last_check_ts = now_ts.clone();
+            st.reboots_recent.retain(|&t| now_ep.saturating_sub(t) < 3600);
+
+            if alive {
+                st.consec_fails = 0;
+                st.last_status = "online".to_string();
+                false
+            } else {
+                st.consec_fails = st.consec_fails.saturating_add(1);
+                let threshold = rule.fail_threshold.max(1);
+                let cooldown = rule.cooldown_sec.max(60);
+                let max_hr = rule.max_reboots_per_hour.max(1) as usize;
+                if st.consec_fails < threshold {
+                    st.last_status = format!("miss {}/{}", st.consec_fails, threshold);
+                    false
+                } else if now_ep.saturating_sub(st.last_reboot_epoch) < cooldown {
+                    st.last_status = "cooldown".to_string();
+                    false
+                } else if st.reboots_recent.len() >= max_hr {
+                    st.last_status = "max_reboots_cap (có thể đứt cáp/chết cam)".to_string();
+                    false
+                } else {
+                    st.last_status = "rebooting".to_string();
+                    st.last_reboot_epoch = now_ep;
+                    st.reboots_recent.push(now_ep);
+                    st.consec_fails = 0;
+                    true
+                }
+            }
+        };
+
+        if should_reboot {
+            let res = reboot_poe_port_shared(db, &rule.switch_id, rule.switch_port).await;
+            let ok = res.is_ok();
+            let detail = match &res {
+                Ok(m) => m.clone(),
+                Err(e) => e.clone(),
+            };
+            record_audit_shared(
+                db,
+                "poe_watchdog_reboot",
+                &format!("{}:P{} ({})", rule.switch_id, rule.switch_port, ip),
+                ok,
+                &detail,
+            );
+            events.push(serde_json::json!({
+                "rule_id": rule.id,
+                "ip": ip,
+                "switch_id": rule.switch_id,
+                "switch_port": rule.switch_port,
+                "ok": ok,
+                "detail": detail,
+            }));
+        }
+    }
+    events
+}
+
+fn parse_device_datetime(raw: &str) -> Option<chrono::NaiveDateTime> {
+    let digits: String = raw
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '-' | 'T' | ' ' | ':'))
+        .collect();
+    for fmt in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(digits.trim(), fmt) {
+            return Some(dt);
+        }
+    }
+    None
+}
+
+/// Checks NVR/DVR clock drift (e.g. dead CMOS battery resetting clock to 1970/2000/2014) and auto-heals via NTP/sync.
+pub async fn check_and_heal_nvr_clock(
+    db: &Database,
+    only_nvr_id: Option<&str>,
+) -> Vec<serde_json::Value> {
+    let nvrs = db.list_nvrs().unwrap_or_default();
+    let now_naive = Local::now().naive_local();
+    let mut results = Vec::new();
+
+    for nvr in nvrs {
+        if let Some(target) = only_nvr_id {
+            if nvr.id != target {
+                continue;
+            }
+        }
+        let bl = nvr.brand.to_lowercase();
+        let dev_dt_str = if bl.contains("hik") || bl.contains("hilook") || bl.contains("ezviz") {
+            drivers::hikvision_isapi::get_time_info(&nvr.host, nvr.http_port, &nvr.username, &nvr.password)
+                .await
+                .ok()
+                .and_then(|v| v["local_time"].as_str().map(|s| s.to_string()))
+        } else if bl.contains("xmeye") || bl.contains("dvrip") || bl.contains("icsee") {
+            let h = nvr.host.clone();
+            let u = nvr.username.clone();
+            let p = nvr.password.clone();
+            let port = nvr.server_port;
+            tokio::task::spawn_blocking(move || drivers::dvrip::get_time_sync(&h, port, &u, &p))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .and_then(|v| v["OPTimeQuery"].as_str().map(|s| s.to_string()))
+        } else if bl.contains("unv") || bl.contains("uniview") {
+            drivers::unv_lapi::get_time_info(&nvr.host, nvr.http_port, &nvr.username, &nvr.password)
+                .await
+                .ok()
+                .and_then(|v| v["Response"]["Data"]["LocalTime"].as_i64())
+                .and_then(|ep| chrono::DateTime::from_timestamp(ep, 0).map(|d| d.with_timezone(&Local).format("%Y-%m-%dT%H:%M:%S").to_string()))
+        } else {
+            drivers::dahua_cgi::get_time_info(&nvr.host, nvr.http_port, &nvr.username, &nvr.password)
+                .await
+                .ok()
+                .and_then(|v| v["local_time"].as_str().map(|s| s.to_string()))
+        };
+
+        let Some(raw_time) = dev_dt_str else {
+            results.push(serde_json::json!({
+                "nvr_id": nvr.id,
+                "name": nvr.name,
+                "host": nvr.host,
+                "checked": false,
+                "healed": false,
+                "note": "Không đọc được giờ thiết bị"
+            }));
+            continue;
+        };
+
+        let mut needs_heal = false;
+        let mut drift_sec: i64 = 0;
+        if let Some(dev_dt) = parse_device_datetime(&raw_time) {
+            drift_sec = (now_naive - dev_dt).num_seconds().abs();
+            let year = chrono::Datelike::year(&dev_dt);
+            if year < 2024 || drift_sec > 120 {
+                needs_heal = true;
+            }
+        } else if raw_time.contains("1970") || raw_time.contains("2000") || raw_time.contains("2010") {
+            needs_heal = true;
+        }
+
+        if needs_heal {
+            let sync_res = nvr_quick_action_shared(db, &nvr.id, "sync_time").await;
+            let ntp_res = if bl.contains("hik") || bl.contains("hilook") || bl.contains("ezviz") {
+                drivers::hikvision_isapi::set_ntp_config(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, "vn.pool.ntp.org", 123, 60, "CST-7:00:00").await
+            } else if bl.contains("xmeye") || bl.contains("dvrip") || bl.contains("icsee") {
+                let h = nvr.host.clone();
+                let u = nvr.username.clone();
+                let p = nvr.password.clone();
+                let port = nvr.server_port;
+                tokio::task::spawn_blocking(move || drivers::dvrip::set_ntp_sync(&h, port, &u, &p, "vn.pool.ntp.org", 123, 60, 22))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+            } else if bl.contains("unv") || bl.contains("uniview") {
+                drivers::unv_lapi::set_ntp_config(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, "vn.pool.ntp.org", 123, 60).await
+            } else {
+                drivers::dahua_cgi::set_ntp_config(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, "vn.pool.ntp.org", 123, 60).await
+            };
+            let ok = sync_res.is_ok() || ntp_res.is_ok();
+            let note = format!("Phát hiện lệch giờ ({raw_time}, drift={drift_sec}s) — tự đồng bộ & bật NTP");
+            record_audit_shared(db, "nvr_cmos_heal", &nvr.host, ok, &note);
+            results.push(serde_json::json!({
+                "nvr_id": nvr.id,
+                "name": nvr.name,
+                "host": nvr.host,
+                "checked": true,
+                "device_time": raw_time,
+                "drift_sec": drift_sec,
+                "healed": ok,
+                "note": note,
+            }));
+        } else {
+            results.push(serde_json::json!({
+                "nvr_id": nvr.id,
+                "name": nvr.name,
+                "host": nvr.host,
+                "checked": true,
+                "device_time": raw_time,
+                "drift_sec": drift_sec,
+                "healed": false,
+                "note": "Đồng hồ chính xác"
+            }));
+        }
+    }
+    results
 }

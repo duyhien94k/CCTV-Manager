@@ -555,6 +555,8 @@ pub struct WebAppConfig {
     pub enabled: bool,
     pub port: u16,
     pub pin: String,
+    #[serde(default)]
+    pub viewer_pin: String,
     pub allow_ptz: bool,
 }
 
@@ -564,6 +566,7 @@ impl Default for WebAppConfig {
             enabled: true,
             port: 8088,
             pin: String::new(),
+            viewer_pin: String::new(),
             allow_ptz: true,
         }
     }
@@ -735,11 +738,18 @@ pub struct PoeSwitchDevice {
     #[serde(default)]
     pub port_notes: std::collections::HashMap<String, String>,
     #[serde(default)]
+    pub snmp_community: String,
+    #[serde(default = "default_snmp_port")]
+    pub snmp_port: u16,
+    #[serde(default)]
     pub created_at: String,
 }
 
 fn default_http_port() -> u16 {
     80
+}
+fn default_snmp_port() -> u16 {
+    161
 }
 fn default_poe_ports() -> u16 {
     8
@@ -749,6 +759,66 @@ fn default_poe_budget() -> u16 {
 }
 fn default_unknown() -> String {
     "unknown".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PoeWatchdogRule {
+    pub id: String,
+    #[serde(default = "default_true_flag")]
+    pub enabled: bool,
+    pub switch_id: String,
+    pub switch_port: u16,
+    pub target_ip: String,
+    #[serde(default = "default_wd_threshold")]
+    pub fail_threshold: u32,
+    #[serde(default = "default_wd_cooldown")]
+    pub cooldown_sec: u64,
+    #[serde(default = "default_wd_max_per_hr")]
+    pub max_reboots_per_hour: u32,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+fn default_wd_threshold() -> u32 {
+    3
+}
+fn default_wd_cooldown() -> u64 {
+    600
+}
+fn default_wd_max_per_hr() -> u32 {
+    3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopologyLink {
+    pub camera_id: String,
+    #[serde(default)]
+    pub switch_id: String,
+    #[serde(default)]
+    pub switch_port: u16,
+    #[serde(default)]
+    pub nvr_id: String,
+    #[serde(default)]
+    pub nvr_channel: u16,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigSnapshot {
+    pub id: String,
+    pub ts: String,
+    pub kind: String,
+    pub target_id: String,
+    pub target_host: String,
+    #[serde(default)]
+    pub channel: u16,
+    pub prev_value: serde_json::Value,
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

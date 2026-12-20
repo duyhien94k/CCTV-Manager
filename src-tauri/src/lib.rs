@@ -3230,10 +3230,18 @@ pub fn run() {
                         }
                     }
 
-                    // Every 6 hours (720 * 30s): truncate SQLite WAL & auto-clean old storage if over quota
+                    // Every 60s (2 * 30s): run PoE Auto-Watchdog ping/TCP checks
+                    if tick_count % 2 == 0 {
+                        let _ = field_tools::run_poe_watchdog_tick(&boot_db).await;
+                    }
+                    // Every 6 hours (720 * 30s): truncate SQLite WAL, auto-clean old storage & heal dead CMOS clocks
                     if tick_count % 720 == 0 {
                         boot_db.wal_checkpoint_truncate();
                         let _ = boot_media.cleanup_storage(&storage_cfg);
+                        let cmos_enabled: Option<bool> = boot_db.get_kv("cmos_auto_heal");
+                        if cmos_enabled.unwrap_or(true) {
+                            let _ = field_tools::check_and_heal_nvr_clock(&boot_db, None).await;
+                        }
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 }

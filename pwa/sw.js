@@ -1,7 +1,8 @@
-const CACHE_NAME = 'cctv-manager-pwa-v2.0.0';
+const CACHE_NAME = 'cctv-manager-pwa-v2.1.4';
 const ASSETS = [
   './',
   './index.html',
+  './cctv-shared.js',
   './manifest.webmanifest',
   './icon-dark.png',
   './icon-light.png'

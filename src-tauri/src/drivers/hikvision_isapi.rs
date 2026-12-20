@@ -555,4 +555,208 @@ pub async fn get_network_ports(
     Ok(out)
 }
 
+/// Silences active NVR/DVR alarm buzzer via ISAPI (`/ISAPI/System/IO/outputs/1/trigger` or `/ISAPI/System/alarm/buzzer`).
+pub async fn mute_buzzer(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let attempts = [
+        (
+            Method::PUT,
+            "/ISAPI/System/IO/outputs/1/trigger",
+            r#"<?xml version="1.0" encoding="UTF-8"?><IOPortData version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><outputState>low</outputState></IOPortData>"#,
+        ),
+        (
+            Method::PUT,
+            "/ISAPI/System/Audio/AudioOut/channels/1",
+            r#"<?xml version="1.0" encoding="UTF-8"?><AudioOut version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>1</id><AudioOutVolumelist><AudioOutVlome><type>audioOutput</type><volume>0</volume></AudioOutVlome></AudioOutVolumelist></AudioOut>"#,
+        ),
+        (
+            Method::PUT,
+            "/ISAPI/Event/triggers/buzzer/stop",
+            "",
+        ),
+    ];
+    for (method, path, body) in attempts {
+        let url = format!("http://{host}:{port}{path}");
+        let b_opt = if body.is_empty() { None } else { Some(body.to_string()) };
+        let ct_opt = if body.is_empty() { None } else { Some("application/xml") };
+        if let Ok(resp) = send_with_auth(&client, method, &url, username, password, b_opt, ct_opt).await {
+            if resp.status().is_success() {
+                return Ok(format!("Đã gửi lệnh tắt còi bíp / reset cảnh báo trên {host} (ISAPI)"));
+            }
+        }
+    }
+    Err("Thiết bị Hikvision không hỗ trợ tắt còi qua ISAPI hoặc không có báo động đang kêu.".to_string())
+}
+
+/// Searches recent system logs via Hikvision ISAPI (`POST /ISAPI/ContentMgmt/logSearch`).
+pub async fn get_system_logs(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    max_results: u16,
+) -> Result<Vec<serde_json::Value>, String> {
+    let client = build_http_client(4500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let search_id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let start = (now - chrono::Duration::days(7)).format("%Y-%m-%dT%H:%M:%SZ");
+    let end = now.format("%Y-%m-%dT%H:%M:%SZ");
+    let max_n = max_results.clamp(1, 50);
+    let body = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><CMSearchDescription version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><searchID>{search_id}</searchID><metaId>log.hikvision.com/All</metaId><timeSpanList><timeSpan><startTime>{start}</startTime><endTime>{end}</endTime></timeSpan></timeSpanList><maxResults>{max_n}</maxResults><searchResultPostion>0</searchResultPostion></CMSearchDescription>"#
+    );
+    let url = format!("http://{host}:{port}/ISAPI/ContentMgmt/logSearch");
+    let resp = send_with_auth(
+        &client,
+        Method::POST,
+        &url,
+        username,
+        password,
+        Some(body),
+        Some("application/xml"),
+    )
+    .await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI logSearch HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.unwrap_or_default();
+    let mut out = Vec::new();
+    for block in xml.split("<searchMatchItem>").skip(1) {
+        out.push(serde_json::json!({
+            "time": extract_xml_tag(block, "StartDateTime"),
+            "meta_id": extract_xml_tag(block, "metaId"),
+            "local_id": extract_xml_tag(block, "localId"),
+            "user": extract_xml_tag(block, "userName"),
+            "ip": extract_xml_tag(block, "ipAddress"),
+            "addition": extract_xml_tag(block, "additionalInformation"),
+        }));
+    }
+    Ok(out)
+}
+
+/// Reads video encode parameters for a channel (`101` main / `102` sub).
+pub async fn get_encode_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel: u16,
+) -> Result<serde_json::Value, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let stream_id = channel.max(1) * 100 + 1;
+    let url = format!("http://{host}:{port}/ISAPI/Streaming/channels/{stream_id}");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI Streaming/channels/{stream_id} HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.unwrap_or_default();
+    Ok(serde_json::json!({
+        "channel": channel.max(1),
+        "stream_id": stream_id,
+        "codec": extract_xml_tag(&xml, "videoCodecType"),
+        "width": extract_xml_tag(&xml, "videoResolutionWidth").parse::<u32>().unwrap_or(0),
+        "height": extract_xml_tag(&xml, "videoResolutionHeight").parse::<u32>().unwrap_or(0),
+        "bitrate_kbps": extract_xml_tag(&xml, "constantBitRate").parse::<u32>().unwrap_or(0),
+        "max_bitrate_kbps": extract_xml_tag(&xml, "vbrUpperCap").parse::<u32>().unwrap_or(0),
+        "fps_raw": extract_xml_tag(&xml, "maxFrameRate").parse::<u32>().unwrap_or(0),
+    }))
+}
+
+/// Updates video codec (`H.264`/`H.265`) and/or bitrate on a Hikvision stream channel.
+pub async fn set_encode_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+    channel: u16,
+    codec: Option<&str>,
+    bitrate_kbps: Option<u32>,
+) -> Result<String, String> {
+    let client = build_http_client(4500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let stream_id = channel.max(1) * 100 + 1;
+    let url = format!("http://{host}:{port}/ISAPI/Streaming/channels/{stream_id}");
+    let get_r = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !get_r.status().is_success() {
+        return Err(format!("ISAPI đọc encode kênh #{channel} HTTP {}", get_r.status().as_u16()));
+    }
+    let mut xml = get_r.text().await.unwrap_or_default();
+    let replace_tag = |src: &str, tag: &str, val: &str| -> String {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if let (Some(s), Some(e)) = (src.find(&open), src.find(&close)) {
+            if e > s + open.len() {
+                return format!("{}{}{}", &src[..s + open.len()], val, &src[e..]);
+            }
+        }
+        src.to_string()
+    };
+    if let Some(c) = codec {
+        let c_norm = if c.contains("265") { "H.265" } else { "H.264" };
+        xml = replace_tag(&xml, "videoCodecType", c_norm);
+    }
+    if let Some(br) = bitrate_kbps {
+        let br_s = br.clamp(128, 16384).to_string();
+        xml = replace_tag(&xml, "constantBitRate", &br_s);
+        xml = replace_tag(&xml, "vbrUpperCap", &br_s);
+    }
+    let put_r = send_with_auth(&client, Method::PUT, &url, username, password, Some(xml), Some("application/xml")).await?;
+    if put_r.status().is_success() {
+        Ok(format!("Đã cập nhật Encode kênh #{channel} (stream {stream_id})"))
+    } else {
+        Err(format!("ISAPI PUT encode HTTP {}", put_r.status().as_u16()))
+    }
+}
+
+/// Lists device user accounts via ISAPI (`/ISAPI/Security/users`).
+pub async fn get_users(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let client = build_http_client(3500)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/Security/users");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI Security/users HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.unwrap_or_default();
+    let mut out = Vec::new();
+    for block in xml.split("<User>").skip(1) {
+        out.push(serde_json::json!({
+            "id": extract_xml_tag(block, "id"),
+            "username": extract_xml_tag(block, "userName"),
+            "level": extract_xml_tag(block, "userLevel"),
+        }));
+    }
+    Ok(out)
+}
+
+/// Downloads raw device configuration backup (`/ISAPI/System/configurationData`).
+pub async fn backup_config(
+    host: &str,
+    http_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<Vec<u8>, String> {
+    let client = build_http_client(12000)?;
+    let port = if http_port == 0 { 80 } else { http_port };
+    let url = format!("http://{host}:{port}/ISAPI/System/configurationData");
+    let resp = send_with_auth(&client, Method::GET, &url, username, password, None, None).await?;
+    if !resp.status().is_success() {
+        return Err(format!("ISAPI backup configurationData HTTP {}", resp.status().as_u16()));
+    }
+    resp.bytes().await.map(|b| b.to_vec()).map_err(|e| e.to_string())
+}
+
 

@@ -301,3 +301,88 @@ pub fn set_ntp_sync(
     }
 }
 
+/// Queries current clock time on XMeye / Xiongmai DVR via `OPTimeQuery` (msg 1452).
+pub fn get_time_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let (mut stream, session_id) = dvrip_login_sync(host, port, username, password)?;
+    let req = serde_json::json!({
+        "Name": "OPTimeQuery",
+        "SessionID": format!("0x{:08x}", session_id)
+    })
+    .to_string();
+    stream
+        .write_all(&build_dvrip_packet(session_id, 1, 1452, &req))
+        .map_err(|e| format!("DVRIP gửi OPTimeQuery lỗi: {e}"))?;
+    let (_, val) = read_dvrip_response(&mut stream)?;
+    Ok(val)
+}
+
+/// Silences alarm buzzer on XMeye / Xiongmai DVR via `OPAlarmOut`.
+pub fn mute_buzzer_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let (mut stream, session_id) = dvrip_login_sync(host, port, username, password)?;
+    let req = serde_json::json!({
+        "Name": "OPAlarmOut",
+        "OPAlarmOut": { "AlarmOutStatus": "CLOSE", "Channel": 0 },
+        "SessionID": format!("0x{:08x}", session_id)
+    })
+    .to_string();
+    stream
+        .write_all(&build_dvrip_packet(session_id, 1, 1400, &req))
+        .map_err(|e| format!("DVRIP gửi OPAlarmOut lỗi: {e}"))?;
+    let (_, val) = read_dvrip_response(&mut stream)?;
+    let ret = val["Ret"].as_i64().unwrap_or(0);
+    if ret == 100 || ret == 0 {
+        Ok(format!("Đã gửi lệnh tắt còi / đóng ngõ báo động qua DVRIP ({host})"))
+    } else {
+        Err(format!("DVRIP từ chối tắt còi (Ret={ret})"))
+    }
+}
+
+/// Reads recent log entries from XMeye / Xiongmai DVR via `OPLogQuery` (msg 1442).
+pub fn get_system_logs_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    let (mut stream, session_id) = dvrip_login_sync(host, port, username, password)?;
+    let now = chrono::Local::now();
+    let start = (now - chrono::Duration::days(7)).format("%Y-%m-%d %H:%M:%S").to_string();
+    let end = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let req = serde_json::json!({
+        "Name": "OPLogQuery",
+        "OPLogQuery": {
+            "BeginTime": start,
+            "EndTime": end,
+            "LogPosition": 0,
+            "Type": "LogAll"
+        },
+        "SessionID": format!("0x{:08x}", session_id)
+    })
+    .to_string();
+    stream
+        .write_all(&build_dvrip_packet(session_id, 1, 1442, &req))
+        .map_err(|e| format!("DVRIP gửi OPLogQuery lỗi: {e}"))?;
+    let (_, val) = read_dvrip_response(&mut stream)?;
+    Ok(val)
+}
+
+/// Reads `Simplify.Encode` configuration on XMeye / Xiongmai DVR.
+pub fn get_encode_sync(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> Result<serde_json::Value, String> {
+    get_config_sync(host, port, username, password, "Simplify.Encode")
+}
+

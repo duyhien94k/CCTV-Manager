@@ -113,7 +113,7 @@ async fn handle_jsonrpc(
             "id": id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": { "name": "cctv-super-tauri", "version": "2.1.3" },
+                "serverInfo": { "name": "cctv-super-tauri", "version": "2.1.4" },
                 "capabilities": { "tools": {} }
             }
         }),

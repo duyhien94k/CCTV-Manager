@@ -262,6 +262,7 @@
       .card { box-shadow: none !important; border: none !important; padding: 0 !important; }
     }
   </style>
+  <script src="cctv-shared.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -971,6 +972,8 @@
     /* ================ REMOTE HTTPS CLIENT ================ */
     let remoteBase = localStorage.getItem('pwa_remote_url') || '';
     let remotePin = localStorage.getItem('pwa_remote_pin') || '';
+    let remoteToken = sessionStorage.getItem('pwa_remote_token') || '';
+    let remoteRole = sessionStorage.getItem('pwa_remote_role') || 'viewer';
     let remoteCams = [];
     let selectedCamId = null;
     let activePcs = [];
@@ -978,12 +981,12 @@
 
     function authHeaders(extra = {}) {
       const h = { ...extra };
-      if (remotePin) h['X-Access-Pin'] = remotePin;
+      if (remoteToken) h['Authorization'] = 'Bearer ' + remoteToken;
+      else if (remotePin) h['X-Access-Pin'] = remotePin;
       return h;
     }
     function apiUrl(path) {
-      const sep = path.includes('?') ? '&' : '?';
-      return remoteBase + path + (remotePin ? sep + 'pin=' + encodeURIComponent(remotePin) : '');
+      return remoteBase + path;
     }
     function cleanupStreams() {
       activePcs.forEach((pc) => { try { pc.close(); } catch {} });
@@ -998,7 +1001,7 @@
       dot.classList.toggle('offline', !connected);
       lbl.textContent = connected ? I18N[activeLang()].mode_online + ' (' + count + ')' : I18N[activeLang()].mode_offline;
       badge.className = 'badge ' + (connected ? 'ok' : 'warn');
-      badge.textContent = connected ? 'Online · ' + count + ' camera' : I18N[activeLang()].rem_disconnected;
+      badge.textContent = connected ? 'Online · ' + count + ' camera · ' + remoteRole.toUpperCase() : I18N[activeLang()].rem_disconnected;
       document.getElementById('rem-workspace').classList.toggle('hidden', !connected);
     }
 
@@ -1016,9 +1019,32 @@
       remoteBase = raw;
       remotePin = pin;
       localStorage.setItem('pwa_remote_url', remoteBase);
-      localStorage.setItem('pwa_remote_pin', remotePin);
+      localStorage.removeItem('pwa_remote_pin');
 
       try {
+        // Exchange PIN for session token (v2.1.4+ role separation; no ?pin= in URL)
+        const loginRes = await fetch(remoteBase + '/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        }).catch(() => null);
+        if (loginRes && loginRes.ok) {
+          const ld = await loginRes.json();
+          if (ld.token) {
+            remoteToken = ld.token;
+            remoteRole = ld.role || 'viewer';
+            sessionStorage.setItem('pwa_remote_token', remoteToken);
+            sessionStorage.setItem('pwa_remote_role', remoteRole);
+            remotePin = '';
+          }
+        } else if (loginRes && loginRes.status === 401) {
+          toast('Sai hoặc thiếu mã PIN truy cập Web App!');
+          return;
+        } else if (loginRes && loginRes.status === 429) {
+          toast('Nhập sai PIN quá nhiều lần. Vui lòng chờ 60 giây!');
+          return;
+        }
+
         const res = await fetch(remoteBase + '/api/info', { headers: authHeaders() });
         if (res.status === 401) { toast('Sai hoặc thiếu mã PIN truy cập Web App!'); return; }
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1029,7 +1055,7 @@
         setConnectedUi(true, remoteCams.length);
         renderEvents(data.events || []);
         reloadAllStreams();
-        toast('Đã kết nối ' + (data.app || 'CCTV Manager') + ' (' + remoteCams.length + ' cam)');
+        toast('Đã kết nối ' + (data.app || 'CCTV Manager') + ' (' + remoteCams.length + ' cam, ' + remoteRole + ')');
       } catch (err) {
         setConnectedUi(false, 0);
         document.getElementById('rem-hint').textContent = 'Lỗi kết nối: ' + err.message;

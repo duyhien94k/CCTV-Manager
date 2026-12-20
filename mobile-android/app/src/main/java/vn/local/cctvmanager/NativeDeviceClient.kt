@@ -455,5 +455,132 @@ object NativeDeviceClient {
             JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc P2P").toString()
         }
     }
+
+    fun nvrSetDdnsJson(
+        brand: String, ip: String, port: Int, user: String, pass: String,
+        enabled: Boolean, provider: String, hostname: String, ddnsUser: String, ddnsPass: String
+    ): String {
+        val p = if (port <= 0) 80 else port
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val en = if (enabled) "true" else "false"
+                val xml = """<?xml version="1.0" encoding="UTF-8"?><DDNS version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>1</id><enabled>$en</enabled><provider>$provider</provider><hostName>$hostname</hostName><userName>$ddnsUser</userName><password>$ddnsPass</password></DDNS>"""
+                val (c, _) = httpWithAuth("PUT", "http://$ip:$p/ISAPI/System/Network/DDNS/1", user, pass, xml, "application/xml")
+                if (c in 200..299) JSONObject().put("ok", true).put("message", "Đã cập nhật DDNS ($provider / $hostname)").toString()
+                else JSONObject().put("ok", false).put("error", "ISAPI DDNS PUT HTTP $c").toString()
+            } else {
+                val en = if (enabled) "true" else "false"
+                val url = "http://$ip:$p/cgi-bin/configManager.cgi?action=setConfig&DDNS[0].Enable=$en&DDNS[0].Protocol=$provider&DDNS[0].HostName=$hostname&DDNS[0].UserName=$ddnsUser&DDNS[0].Password=$ddnsPass"
+                val (c, txt) = httpWithAuth("GET", url, user, pass)
+                if (c in 200..299 && !txt.lowercase().contains("error")) {
+                    JSONObject().put("ok", true).put("message", "Đã cập nhật DDNS ($provider / $hostname)").toString()
+                } else JSONObject().put("ok", false).put("error", "Dahua DDNS HTTP $c: ${txt.trim()}").toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi lưu DDNS").toString()
+        }
+    }
+
+    fun nvrSetOsdJson(brand: String, ip: String, port: Int, user: String, pass: String, channel: Int, name: String): String {
+        val p = if (port <= 0) 80 else port
+        val ch = channel.coerceAtLeast(1)
+        val clean = name.trim()
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val url = "http://$ip:$p/ISAPI/System/Video/inputs/channels/$ch"
+                val (gc, gxml) = httpWithAuth("GET", url, user, pass)
+                val body = if (gc in 200..299 && gxml.contains("<name>") && gxml.contains("</name>")) {
+                    gxml.replace(Regex("<name>.*?</name>"), "<name>$clean</name>")
+                } else {
+                    """<?xml version="1.0" encoding="UTF-8"?><VideoInputChannel version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><id>$ch</id><name>$clean</name></VideoInputChannel>"""
+                }
+                val (c, _) = httpWithAuth("PUT", url, user, pass, body, "application/xml")
+                if (c in 200..299) JSONObject().put("ok", true).put("message", "Đã đổi tên kênh #$ch → $clean").toString()
+                else JSONObject().put("ok", false).put("error", "ISAPI OSD HTTP $c").toString()
+            } else {
+                val idx0 = ch - 1
+                val enc = clean.replace(" ", "%20")
+                val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/configManager.cgi?action=setConfig&ChannelTitle[$idx0].Name=$enc", user, pass)
+                if (c in 200..299 && !txt.lowercase().contains("error")) {
+                    JSONObject().put("ok", true).put("message", "Đã đổi tên kênh #$ch → $clean").toString()
+                } else JSONObject().put("ok", false).put("error", "Dahua OSD HTTP $c: ${txt.trim()}").toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đổi tên OSD").toString()
+        }
+    }
+
+    fun nvrMuteBuzzerJson(brand: String, ip: String, port: Int, user: String, pass: String): String {
+        val p = if (port <= 0) 80 else port
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val body = """<?xml version="1.0" encoding="UTF-8"?><IOPortData version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><outputState>low</outputState></IOPortData>"""
+                val (c, _) = httpWithAuth("PUT", "http://$ip:$p/ISAPI/System/IO/outputs/1/trigger", user, pass, body, "application/xml")
+                if (c in 200..299) JSONObject().put("ok", true).put("message", "Đã gửi lệnh tắt còi bíp (ISAPI)").toString()
+                else JSONObject().put("ok", false).put("error", "ISAPI tắt còi HTTP $c").toString()
+            } else {
+                val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/alarm.cgi?action=stopAlarm", user, pass)
+                if (c in 200..299 && !txt.lowercase().contains("error")) {
+                    JSONObject().put("ok", true).put("message", "Đã gửi lệnh tắt còi bíp (Dahua CGI)").toString()
+                } else JSONObject().put("ok", false).put("error", "Dahua tắt còi HTTP $c").toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi tắt còi").toString()
+        }
+    }
+
+    fun nvrGetEncodeJson(brand: String, ip: String, port: Int, user: String, pass: String, channel: Int): String {
+        val p = if (port <= 0) 80 else port
+        val ch = channel.coerceAtLeast(1)
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val sid = ch * 100 + 1
+                val (c, xml) = httpWithAuth("GET", "http://$ip:$p/ISAPI/Streaming/channels/$sid", user, pass)
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "ISAPI Encode HTTP $c").toString()
+                fun tag(t: String) = Regex("<$t>(.*?)</$t>").find(xml)?.groupValues?.get(1)?.trim() ?: ""
+                JSONObject().put("ok", true).put("encode", JSONObject().apply {
+                    put("channel", ch)
+                    put("codec", tag("videoCodecType"))
+                    put("width", tag("videoResolutionWidth"))
+                    put("height", tag("videoResolutionHeight"))
+                    put("bitrate_kbps", tag("constantBitRate"))
+                }).toString()
+            } else {
+                val idx0 = ch - 1
+                val (c, txt) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/configManager.cgi?action=getConfig&name=Encode[$idx0]", user, pass)
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "Dahua Encode HTTP $c").toString()
+                JSONObject().put("ok", true).put("raw", txt.take(1800)).toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc Encode").toString()
+        }
+    }
+
+    fun nvrGetLogsJson(brand: String, ip: String, port: Int, user: String, pass: String): String {
+        val p = if (port <= 0) 80 else port
+        return try {
+            val bl = brand.lowercase()
+            if (bl.contains("hik") || bl.contains("hilook")) {
+                val body = """<?xml version="1.0" encoding="UTF-8"?><CMSearchDescription version="2.0" xmlns="http://www.hikvision.com/ver20/XMLSchema"><searchID>${java.util.UUID.randomUUID()}</searchID><metaId>log.hikvision.com/All</metaId><timeSpanList><timeSpan><startTime>2020-01-01T00:00:00Z</startTime><endTime>2030-01-01T00:00:00Z</endTime></timeSpan></timeSpanList><maxResults>15</maxResults><searchResultPostion>0</searchResultPostion></CMSearchDescription>"""
+                val (c, xml) = httpWithAuth("POST", "http://$ip:$p/ISAPI/ContentMgmt/logSearch", user, pass, body, "application/xml")
+                if (c !in 200..299) return JSONObject().put("ok", false).put("error", "ISAPI logSearch HTTP $c").toString()
+                JSONObject().put("ok", true).put("raw", xml.take(2000)).toString()
+            } else {
+                val (c1, t1) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/log.cgi?action=startFind", user, pass)
+                if (c1 !in 200..299) return JSONObject().put("ok", false).put("error", "Dahua log startFind HTTP $c1").toString()
+                val tok = t1.lines().firstOrNull { it.startsWith("token=") }?.removePrefix("token=")?.trim()
+                    ?: return JSONObject().put("ok", false).put("error", "Không có token log.cgi").toString()
+                val (_, body) = httpWithAuth("GET", "http://$ip:$p/cgi-bin/log.cgi?action=doFind&token=$tok&count=15", user, pass)
+                runCatching { httpWithAuth("GET", "http://$ip:$p/cgi-bin/log.cgi?action=stopFind&token=$tok", user, pass) }
+                JSONObject().put("ok", true).put("raw", body.take(2000)).toString()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("ok", false).put("error", e.message ?: "Lỗi đọc Log").toString()
+        }
+    }
 }
 

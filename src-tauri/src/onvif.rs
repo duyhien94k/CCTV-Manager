@@ -679,3 +679,175 @@ pub async fn discover_onvif_nvr_channels(
     }
     results
 }
+
+fn subnet_mask_to_prefix(mask: &str) -> u8 {
+    let mut bits = 0u8;
+    for part in mask.trim().split('.') {
+        if let Ok(oct) = part.parse::<u8>() {
+            bits += oct.count_ones() as u8;
+        }
+    }
+    if bits == 0 || bits > 32 { 24 } else { bits }
+}
+
+async fn send_onvif_device_soap(
+    host: &str,
+    onvif_port: u16,
+    username: &str,
+    password: &str,
+    body_xml: &str,
+) -> Result<String, String> {
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .timeout(Duration::from_millis(3500))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let port = if onvif_port == 0 { 80 } else { onvif_port };
+    let url = format!("http://{}:{port}/onvif/device_service", host.trim());
+    let envelope = build_wsse_soap(username, password, body_xml);
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/soap+xml; charset=utf-8")
+        .body(envelope)
+        .send()
+        .await
+        .map_err(|e| format!("ONVIF kết nối lỗi: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if status.is_success() {
+        Ok(text)
+    } else {
+        Err(format!("ONVIF HTTP {}: {}", status.as_u16(), extract_tag(&text, "Text").unwrap_or_else(|| text.chars().take(120).collect())))
+    }
+}
+
+/// Fetches the first active ONVIF network interface token (e.g. `eth0`).
+pub async fn get_network_interface_token(
+    host: &str,
+    onvif_port: u16,
+    username: &str,
+    password: &str,
+) -> Result<String, String> {
+    let xml = send_onvif_device_soap(
+        host,
+        onvif_port,
+        username,
+        password,
+        r#"<tds:GetNetworkInterfaces xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>"#,
+    )
+    .await?;
+    for chunk in xml.split("NetworkInterfaces ").skip(1) {
+        if let Some(pos) = chunk.find("token=\"") {
+            let rest = &chunk[pos + 7..];
+            if let Some(end) = rest.find('"') {
+                let tok = rest[..end].trim();
+                if !tok.is_empty() {
+                    return Ok(tok.to_string());
+                }
+            }
+        }
+    }
+    Ok("eth0".to_string())
+}
+
+/// Updates IP/DHCP settings via ONVIF `SetNetworkInterfaces`.
+pub async fn set_network_interfaces(
+    host: &str,
+    onvif_port: u16,
+    username: &str,
+    password: &str,
+    dhcp: bool,
+    new_ip: &str,
+    subnet_mask: &str,
+) -> Result<String, String> {
+    let token = get_network_interface_token(host, onvif_port, username, password)
+        .await
+        .unwrap_or_else(|_| "eth0".to_string());
+    let prefix = subnet_mask_to_prefix(subnet_mask);
+    let ip_esc = xml_escape(new_ip.trim());
+    let tok_esc = xml_escape(&token);
+    let ipv4_cfg = if dhcp {
+        "<tt:DHCP>true</tt:DHCP>".to_string()
+    } else {
+        format!(
+            "<tt:Manual><tt:Address>{ip_esc}</tt:Address><tt:PrefixLength>{prefix}</tt:PrefixLength></tt:Manual><tt:DHCP>false</tt:DHCP>"
+        )
+    };
+    let body = format!(
+        r#"<tds:SetNetworkInterfaces xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><tds:InterfaceToken>{tok_esc}</tds:InterfaceToken><tds:NetworkInterface><tt:Enabled>true</tt:Enabled><tt:IPv4><tt:Enabled>true</tt:Enabled>{ipv4_cfg}</tt:IPv4></tds:NetworkInterface></tds:SetNetworkInterfaces>"#
+    );
+    let _ = send_onvif_device_soap(host, onvif_port, username, password, &body).await?;
+    Ok(format!(
+        "Đã cập nhật mạng qua ONVIF SetNetworkInterfaces ({token}: {} → {})",
+        host,
+        if dhcp { "DHCP" } else { new_ip.trim() }
+    ))
+}
+
+/// Updates HTTP / HTTPS / RTSP service ports via ONVIF `SetNetworkProtocols`.
+pub async fn set_network_protocols(
+    host: &str,
+    onvif_port: u16,
+    username: &str,
+    password: &str,
+    http_port: Option<u16>,
+    https_port: Option<u16>,
+    rtsp_port: Option<u16>,
+) -> Result<String, String> {
+    let mut items = String::new();
+    if let Some(p) = http_port.filter(|&x| x > 0) {
+        items.push_str(&format!(
+            "<tds:NetworkProtocols><tt:Name>HTTP</tt:Name><tt:Enabled>true</tt:Enabled><tt:Port>{p}</tt:Port></tds:NetworkProtocols>"
+        ));
+    }
+    if let Some(p) = https_port.filter(|&x| x > 0) {
+        items.push_str(&format!(
+            "<tds:NetworkProtocols><tt:Name>HTTPS</tt:Name><tt:Enabled>true</tt:Enabled><tt:Port>{p}</tt:Port></tds:NetworkProtocols>"
+        ));
+    }
+    if let Some(p) = rtsp_port.filter(|&x| x > 0) {
+        items.push_str(&format!(
+            "<tds:NetworkProtocols><tt:Name>RTSP</tt:Name><tt:Enabled>true</tt:Enabled><tt:Port>{p}</tt:Port></tds:NetworkProtocols>"
+        ));
+    }
+    if items.is_empty() {
+        return Err("Không có cổng mạng nào cần cập nhật.".to_string());
+    }
+    let body = format!(
+        r#"<tds:SetNetworkProtocols xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema">{items}</tds:SetNetworkProtocols>"#
+    );
+    let _ = send_onvif_device_soap(host, onvif_port, username, password, &body).await?;
+    Ok(format!("Đã cập nhật cổng dịch vụ qua ONVIF SetNetworkProtocols trên {host}"))
+}
+
+/// Configures NTP server (`SetNTP`) and switches clock mode to NTP (`SetSystemDateAndTime`).
+pub async fn set_ntp(
+    host: &str,
+    onvif_port: u16,
+    username: &str,
+    password: &str,
+    ntp_host: &str,
+    from_dhcp: bool,
+) -> Result<String, String> {
+    let srv = if ntp_host.trim().is_empty() {
+        "vn.pool.ntp.org"
+    } else {
+        ntp_host.trim()
+    };
+    let srv_esc = xml_escape(srv);
+    let manual_block = if from_dhcp {
+        String::new()
+    } else {
+        format!(
+            "<tds:NTPManual><tt:Type>DNS</tt:Type><tt:DNSname>{srv_esc}</tt:DNSname></tds:NTPManual>"
+        )
+    };
+    let ntp_body = format!(
+        r#"<tds:SetNTP xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><tds:FromDHCP>{from_dhcp}</tds:FromDHCP>{manual_block}</tds:SetNTP>"#
+    );
+    let _ = send_onvif_device_soap(host, onvif_port, username, password, &ntp_body).await?;
+
+    let dt_body = r#"<tds:SetSystemDateAndTime xmlns:tds="http://www.onvif.org/ver10/device/wsdl" xmlns:tt="http://www.onvif.org/ver10/schema"><tds:DateTimeType>NTP</tds:DateTimeType><tds:DaylightSavings>false</tds:DaylightSavings></tds:SetSystemDateAndTime>"#;
+    let _ = send_onvif_device_soap(host, onvif_port, username, password, dt_body).await;
+    Ok(format!("Đã bật NTP tự động ({srv}) qua ONVIF SetNTP + SetSystemDateAndTime trên {host}"))
+}
