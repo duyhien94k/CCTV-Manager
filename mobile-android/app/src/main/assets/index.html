@@ -296,15 +296,19 @@ function renderSites() {
   if (!list.length) { el.innerHTML = 'Chưa có công trình nào được lưu.'; return; }
   el.innerHTML = list.map((s, i) => `
     <div class="item" style="flex-direction:row;justify-content:space-between;align-items:center">
-      <div onclick="openSite('${s.url}')" style="flex:1;cursor:pointer">
-        <b>${s.name || 'Công trình'}</b>
-        <div class="mono">${s.url}</div>
+      <div onclick="openSiteIdx(${i})" style="flex:1;cursor:pointer">
+        <b>${escHtml(s.name || 'Công trình')}</b>
+        <div class="mono">${escHtml(s.url)}</div>
       </div>
       <div class="row">
-        <button style="padding:6px 10px" onclick="openSite('${s.url}')">Mở</button>
+        <button style="padding:6px 10px" onclick="openSiteIdx(${i})">Mở</button>
         <button class="sec" style="padding:6px 9px" onclick="delSite(${i})">✕</button>
       </div>
     </div>`).join('');
+}
+function openSiteIdx(idx) {
+  const s = getSites()[idx];
+  if (s && s.url) openSite(s.url);
 }
 function normalizeUrl(u) {
   u = (u || '').trim();

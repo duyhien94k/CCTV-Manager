@@ -474,7 +474,9 @@ self.addEventListener('fetch', e => {
             let v = serde_json::from_str::<Value>(&body).unwrap_or_default();
             let switch_id = v["switch_id"].as_str().unwrap_or("");
             let port_no = v["port_no"].as_u64().unwrap_or(1) as u16;
-            match field_tools::reboot_poe_port_shared(&db, switch_id, port_no).await {
+            let res = field_tools::reboot_poe_port_shared(&db, switch_id, port_no).await;
+            record_audit(&db, "poe_reboot", &format!("{switch_id}:P{port_no}"), res.is_ok(), "");
+            match res {
                 Ok(msg) => {
                     let out = json!({"ok": true, "message": msg}).to_string();
                     send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
@@ -771,11 +773,13 @@ self.addEventListener('fetch', e => {
             };
             match db.upsert_camera(&cam) {
                 Ok(_) => {
+                    record_audit(&db, "camera_save", &cam.ip, true, &cam.name);
                     let _ = media.sync_camera_to_go2rtc(&cam).await;
                     let out = json!({"ok": true, "camera": cam.id, "message": format!("Đã lưu camera {}", cam.name)}).to_string();
                     send_bytes(&mut stream, "200 OK", "application/json; charset=utf-8", out.as_bytes()).await;
                 }
                 Err(e) => {
+                    record_audit(&db, "camera_save", &cam.ip, false, &e);
                     let out = json!({"ok": false, "error": e}).to_string();
                     send_bytes(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", out.as_bytes()).await;
                 }
@@ -832,6 +836,7 @@ self.addEventListener('fetch', e => {
             } else {
                 crate::drivers::dahua_cgi::set_ntp_config(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ntp_host, ntp_port, interval).await
             };
+            record_audit(&db, "nvr_ntp", &nvr.host, res.is_ok(), ntp_host);
             match res {
                 Ok(msg) => {
                     let out = json!({"ok": true, "message": msg}).to_string();
@@ -859,7 +864,9 @@ self.addEventListener('fetch', e => {
                     json!({"ok": false, "error": "Cần confirm=true để format ổ cứng!"})
                 } else if bl.contains("hik") || bl.contains("hilook") {
                     let hdd_id = v["hdd_id"].as_str().unwrap_or("1");
-                    match crate::drivers::hikvision_isapi::format_hdd(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, hdd_id).await {
+                    let res = crate::drivers::hikvision_isapi::format_hdd(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, hdd_id).await;
+                    record_audit(&db, "nvr_hdd_format", &format!("{}:HDD{}", nvr.host, hdd_id), res.is_ok(), "");
+                    match res {
                         Ok(msg) => json!({"ok": true, "message": msg}),
                         Err(e) => json!({"ok": false, "error": e}),
                     }
@@ -911,6 +918,7 @@ self.addEventListener('fetch', e => {
                 } else {
                     crate::drivers::dahua_cgi::set_ddns(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, en, prov, host, u, p).await
                 };
+                record_audit(&db, "nvr_ddns_set", &nvr.host, res.is_ok(), host);
                 match res { Ok(m) => json!({"ok": true, "message": m}), Err(e) => json!({"ok": false, "error": e}) }
             } else if bl.contains("hik") || bl.contains("hilook") {
                 match crate::drivers::hikvision_isapi::get_ddns(&nvr.host, nvr.http_port, &nvr.username, &nvr.password).await {
@@ -939,7 +947,9 @@ self.addEventListener('fetch', e => {
             let payload = if action == "set" {
                 let ch = v["channel"].as_u64().unwrap_or(1).max(1) as u16;
                 let mode = v["mode"].as_str().unwrap_or("IP");
-                match crate::drivers::dahua_cgi::set_xvr_channel_type(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ch, mode).await {
+                let res = crate::drivers::dahua_cgi::set_xvr_channel_type(&nvr.host, nvr.http_port, &nvr.username, &nvr.password, ch, mode).await;
+                record_audit(&db, "nvr_xvr_mode", &format!("{}:CH{}", nvr.host, ch), res.is_ok(), mode);
+                match res {
                     Ok(m) => json!({"ok": true, "message": m}),
                     Err(e) => json!({"ok": false, "error": e}),
                 }
@@ -1849,15 +1859,15 @@ function renderSadpList() {
     const subBadge = !d.same_subnet
       ? ' <span class="pill-err">Khác lớp mạng</span>'
       : '';
-    return `<div onclick="sadpPick('${d.id}')" class="lux-item ${isSel ? 'sel' : ''}" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
-      <input type="checkbox" ${isChk ? 'checked' : ''} onclick="event.stopPropagation();sadpToggleChk('${d.id}')" style="margin-top:3px" />
+    return `<div onclick="sadpPick('${escH(String(d.id || '').replace(/'/g,''))}')" class="lux-item ${isSel ? 'sel' : ''}" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
+      <input type="checkbox" ${isChk ? 'checked' : ''} onclick="event.stopPropagation();sadpToggleChk('${escH(String(d.id || '').replace(/'/g,''))}')" style="margin-top:3px" />
       <div style="flex:1;min-width:0">
         <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap">
-          <b>${d.brand} · ${d.model} <span style="color:var(--gold)">[${d.protocol}]</span></b>
+          <b>${escH(d.brand)} · ${escH(d.model)} <span style="color:var(--gold)">[${escH(d.protocol)}]</span></b>
           <div>${stBadge}${subBadge}</div>
         </div>
-        <div class="mono" style="margin-top:3px">IP: ${d.ip}:${d.http_port} (${d.dhcp ? 'DHCP' : 'Tĩnh'}) · MAC: ${d.mac || '-'}</div>
-        <div style="font-size:10.5px;color:var(--muted)">SN: ${d.serial || '-'} · FW: ${d.firmware || '-'}</div>
+        <div class="mono" style="margin-top:3px">IP: ${escH(d.ip)}:${escH(d.http_port)} (${d.dhcp ? 'DHCP' : 'Tĩnh'}) · MAC: ${escH(d.mac || '-')}</div>
+        <div style="font-size:10.5px;color:var(--muted)">SN: ${escH(d.serial || '-')} · FW: ${escH(d.firmware || '-')}</div>
       </div>
     </div>`;
   }).join('');

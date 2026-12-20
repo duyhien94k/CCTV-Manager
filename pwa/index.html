@@ -629,6 +629,14 @@
           </div>
         </div>
       </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-title">💾 Sao lưu / Khôi phục cấu hình PWA (chống mất dữ liệu trên iOS Safari)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn primary sm" onclick="exportPwaBackup()">⬇ Xuất file JSON</button>
+          <label class="btn sm" style="cursor:pointer">⬆ Nhập file JSON<input type="file" accept=".json,application/json" style="display:none" onchange="importPwaBackup(event)" /></label>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -1225,6 +1233,38 @@
     }
     if (remoteBase) document.getElementById('rem-url').value = remoteBase;
     if (remotePin) document.getElementById('rem-pin').value = remotePin;
+
+    function exportPwaBackup() {
+      const data = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('cctv')) data[k] = localStorage.getItem(k);
+      }
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `cctv-manager-pwa-backup-${new Date().toISOString().slice(0,10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast('Đã xuất file sao lưu JSON');
+    }
+    function importPwaBackup(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const obj = JSON.parse(String(reader.result || '{}'));
+          let n = 0;
+          Object.keys(obj).forEach(k => {
+            if (k.startsWith('cctv')) { localStorage.setItem(k, String(obj[k])); n++; }
+          });
+          toast(`Đã khôi phục ${n} mục — tải lại trang để áp dụng`);
+          setTimeout(() => location.reload(), 900);
+        } catch { toast('File JSON không hợp lệ'); }
+      };
+      reader.readAsText(file);
+    }
   </script>
 </body>
 </html>

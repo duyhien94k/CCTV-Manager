@@ -3,7 +3,7 @@
 ; Only downloads & installs the Local AI component if the user explicitly checks the box!
 
 #define MyAppName "CCTV Manager"
-#define MyAppVersion "2.1.1"
+#define MyAppVersion "2.1.2"
 #define MyAppPublisher "duyhien94k@gmail.com"
 #define MyAppExeName "CCTV-Manager.exe"
 
