@@ -104,7 +104,7 @@ impl CloudQuotaEngine {
     }
 
     pub fn record_api_call(&self, is_batch: bool) {
-        let mut c = self.counters.lock().unwrap();
+        let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
         Self::ensure_today(&mut c);
         c.api_calls += 1;
         if is_batch {
@@ -114,14 +114,14 @@ impl CloudQuotaEngine {
     }
 
     pub fn record_cache_hit(&self) {
-        let mut c = self.counters.lock().unwrap();
+        let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
         Self::ensure_today(&mut c);
         c.cache_hits += 1;
         self.persist_counters(&c);
     }
 
     fn flight_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut map = self.single_flight.lock().unwrap();
+        let mut map = self.single_flight.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(key.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
@@ -141,7 +141,7 @@ impl CloudQuotaEngine {
     {
         let now = Utc::now().timestamp();
         if !force_refresh {
-            if let Some(tok) = self.tokens.lock().unwrap().get(cache_key).cloned() {
+            if let Some(tok) = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(cache_key).cloned() {
                 if now < tok.expires_at - TOKEN_REFRESH_BUFFER_SEC {
                     self.record_cache_hit();
                     return Ok(tok);
@@ -155,7 +155,7 @@ impl CloudQuotaEngine {
 
         let now2 = Utc::now().timestamp();
         if !force_refresh {
-            if let Some(tok) = self.tokens.lock().unwrap().get(cache_key).cloned() {
+            if let Some(tok) = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).get(cache_key).cloned() {
                 if now2 < tok.expires_at - TOKEN_REFRESH_BUFFER_SEC {
                     self.record_cache_hit();
                     return Ok(tok);
@@ -173,12 +173,12 @@ impl CloudQuotaEngine {
         };
 
         {
-            let mut map = self.tokens.lock().unwrap();
+            let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(cache_key.to_string(), entry.clone());
             let _ = self.db.set_kv("cloud_token_cache", &*map);
         }
         {
-            let mut c = self.counters.lock().unwrap();
+            let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
             Self::ensure_today(&mut c);
             c.api_calls += 1;
             c.token_refreshes += 1;
@@ -188,7 +188,7 @@ impl CloudQuotaEngine {
     }
 
     pub fn invalidate_token(&self, cache_key: &str) {
-        let mut map = self.tokens.lock().unwrap();
+        let mut map = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
         if map.remove(cache_key).is_some() {
             let _ = self.db.set_kv("cloud_token_cache", &*map);
         }
@@ -207,7 +207,7 @@ impl CloudQuotaEngine {
     {
         let now = Utc::now().timestamp();
         if !force {
-            if let Some(cached) = self.device_lists.lock().unwrap().get(cache_key).cloned() {
+            if let Some(cached) = self.device_lists.lock().unwrap_or_else(|e| e.into_inner()).get(cache_key).cloned() {
                 if now - cached.fetched_at < DEVICE_LIST_SWR_TTL_SEC {
                     self.record_cache_hit();
                     return Ok(cached.items);
@@ -220,7 +220,7 @@ impl CloudQuotaEngine {
 
         let now2 = Utc::now().timestamp();
         if !force {
-            if let Some(cached) = self.device_lists.lock().unwrap().get(cache_key).cloned() {
+            if let Some(cached) = self.device_lists.lock().unwrap_or_else(|e| e.into_inner()).get(cache_key).cloned() {
                 if now2 - cached.fetched_at < DEVICE_LIST_SWR_TTL_SEC {
                     self.record_cache_hit();
                     return Ok(cached.items);
@@ -230,7 +230,7 @@ impl CloudQuotaEngine {
 
         let items = fetcher().await?;
         self.record_api_call(true);
-        self.device_lists.lock().unwrap().insert(
+        self.device_lists.lock().unwrap_or_else(|e| e.into_inner()).insert(
             cache_key.to_string(),
             CachedDeviceList {
                 items: items.clone(),
@@ -241,7 +241,7 @@ impl CloudQuotaEngine {
     }
 
     pub fn invalidate_device_list(&self, cache_key: &str) {
-        self.device_lists.lock().unwrap().remove(cache_key);
+        self.device_lists.lock().unwrap_or_else(|e| e.into_inner()).remove(cache_key);
     }
 
     /// Caches Cloud HLS (`.m3u8`) HD & SD URLs for 4 hours to avoid burning `bindDeviceLive` quota.
@@ -257,7 +257,7 @@ impl CloudQuotaEngine {
     {
         let now = Utc::now().timestamp();
         if !force {
-            if let Some(cached) = self.hls_urls.lock().unwrap().get(cache_key).cloned() {
+            if let Some(cached) = self.hls_urls.lock().unwrap_or_else(|e| e.into_inner()).get(cache_key).cloned() {
                 if now < cached.expires_at {
                     self.record_cache_hit();
                     return Ok((cached.hd_url, cached.sd_url));
@@ -273,7 +273,7 @@ impl CloudQuotaEngine {
             expires_at: now + HLS_CACHE_TTL_SEC,
         };
         {
-            let mut map = self.hls_urls.lock().unwrap();
+            let mut map = self.hls_urls.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(cache_key.to_string(), entry);
             let _ = self.db.set_kv("cloud_hls_cache", &*map);
         }
@@ -282,16 +282,16 @@ impl CloudQuotaEngine {
 
     pub fn clear_all_caches(&self) {
         {
-            let mut m = self.tokens.lock().unwrap();
+            let mut m = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
             m.clear();
             let _ = self.db.set_kv("cloud_token_cache", &*m);
         }
         {
-            let mut m = self.hls_urls.lock().unwrap();
+            let mut m = self.hls_urls.lock().unwrap_or_else(|e| e.into_inner());
             m.clear();
             let _ = self.db.set_kv("cloud_hls_cache", &*m);
         }
-        self.device_lists.lock().unwrap().clear();
+        self.device_lists.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     pub fn get_stats(&self) -> CloudQuotaStats {
@@ -299,21 +299,21 @@ impl CloudQuotaEngine {
         let active_tokens = self
             .tokens
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|t| t.expires_at > now)
             .count();
         let cached_hls_streams = self
             .hls_urls
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .values()
             .filter(|h| h.expires_at > now)
             .count();
-        let cached_device_lists = self.device_lists.lock().unwrap().len();
-        let mut c = self.counters.lock().unwrap();
+        let cached_device_lists = self.device_lists.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
         Self::ensure_today(&mut c);
-        let recent_webhooks = self.recent_webhooks.lock().unwrap().clone();
+        let recent_webhooks = self.recent_webhooks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         CloudQuotaStats {
             date: c.date.clone(),
             api_calls_today: c.api_calls,
@@ -331,7 +331,7 @@ impl CloudQuotaEngine {
     }
 
     /// Processes an incoming Cloud Webhook (IMOU / EZVIZ / HikCentral):
-    /// - Verifies configured Webhook Secret (if set).
+    /// - Requires and verifies the configured Webhook Secret.
     /// - Deduplicates repeated deliveries by `msgId` / payload hash within 10 minutes.
     /// - Spawns async worker to update camera online/offline status & save SecurityEvent to SQLite FTS5.
     /// Returns `(http_status_code, json_body)` in < 5ms.
@@ -348,16 +348,20 @@ impl CloudQuotaEngine {
                 r#"{"ok":false,"error":"Webhook receiver đang tắt"}"#.to_string(),
             );
         }
-        if !cfg.secret.trim().is_empty() {
-            let ok = provided_secret
-                .map(|s| s.trim() == cfg.secret.trim())
-                .unwrap_or(false);
-            if !ok {
-                return (
-                    401,
-                    r#"{"ok":false,"error":"Sai Webhook Secret"}"#.to_string(),
-                );
-            }
+        if cfg.secret.trim().is_empty() {
+            return (
+                503,
+                r#"{"ok":false,"error":"Chưa đặt Webhook Secret — receiver từ chối sự kiện để tránh giả mạo"}"#.to_string(),
+            );
+        }
+        let ok = provided_secret
+            .map(|s| s.trim() == cfg.secret.trim())
+            .unwrap_or(false);
+        if !ok {
+            return (
+                401,
+                r#"{"ok":false,"error":"Sai Webhook Secret"}"#.to_string(),
+            );
         }
 
         let val: Value = serde_json::from_str(raw_body).unwrap_or_else(|_| {
@@ -381,10 +385,10 @@ impl CloudQuotaEngine {
         let dedup_key = format!("{provider}:{msg_id}");
         let now = Utc::now().timestamp();
         {
-            let mut map = self.webhook_dedup.lock().unwrap();
+            let mut map = self.webhook_dedup.lock().unwrap_or_else(|e| e.into_inner());
             map.retain(|_, ts| now - *ts < WEBHOOK_DEDUP_WINDOW_SEC);
             if map.contains_key(&dedup_key) {
-                let mut c = self.counters.lock().unwrap();
+                let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
                 Self::ensure_today(&mut c);
                 c.webhook_dedup_dropped += 1;
                 self.persist_counters(&c);
@@ -453,14 +457,14 @@ impl CloudQuotaEngine {
         };
 
         {
-            let mut rec = self.recent_webhooks.lock().unwrap();
+            let mut rec = self.recent_webhooks.lock().unwrap_or_else(|e| e.into_inner());
             rec.insert(0, log_entry);
             if rec.len() > 12 {
                 rec.truncate(12);
             }
         }
         {
-            let mut c = self.counters.lock().unwrap();
+            let mut c = self.counters.lock().unwrap_or_else(|e| e.into_inner());
             Self::ensure_today(&mut c);
             c.webhook_events += 1;
             c.last_webhook_at = now_str.clone();

@@ -149,15 +149,16 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
   });
   const [showMcpToken, setShowMcpToken] = useState(false);
   const [webCfg, setWebCfg] = useState<WebAppConfig>({
-    enabled: true,
+    enabled: false,
     port: 8088,
     pin: "",
+    viewer_pin: "",
     allow_ptz: true,
   });
   const [webStatus, setWebStatus] = useState<WebAppStatus | null>(null);
   const [quotaStats, setQuotaStats] = useState<CloudQuotaStats | null>(null);
   const [webhookCfg, setWebhookCfg] = useState<WebhookConfig>({
-    enabled: true,
+    enabled: false,
     secret: "",
     tunnel_url: "",
   });
@@ -632,9 +633,12 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
     try {
       const st = await api.saveAndApplyWebappConfig(webCfg);
       setWebStatus(st);
+      api.getWebappConfig().then(setWebCfg).catch(() => {});
       onNotify(
         st.running
-          ? `Web App đang chạy tại ${st.urls[0] || `http://127.0.0.1:${st.port}`}`
+          ? st.lan_access
+            ? `Web App đang chạy tại ${st.urls[0] || `http://127.0.0.1:${st.port}`}`
+            : `Web App chỉ chạy trên máy này tại http://127.0.0.1:${st.port}. Đặt mã PIN để mở truy cập LAN/tunnel.`
           : "Đã tắt máy chủ Web App"
       );
     } catch (e) {
@@ -643,7 +647,7 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
   };
 
   const handleGenerateMcpToken = () => {
-    const bytes = new Uint8Array(16);
+    const bytes = new Uint8Array(32);
     window.crypto.getRandomValues(bytes);
     const hex = Array.from(bytes)
       .map((b) => b.toString(16).padStart(2, "0"))
@@ -740,11 +744,15 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
                     : "glass-pill text-slate-500"
                 }`}
               >
-                {webStatus?.running ? `Đang chạy :${webStatus.port} ●` : "Đang tắt"}
+                {webStatus?.running
+                  ? webStatus.lan_access
+                    ? `Đang chạy LAN :${webStatus.port} ●`
+                    : `Chỉ máy này :${webStatus.port} ●`
+                  : "Đang tắt"}
               </span>
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Mở trình duyệt Chrome / Safari / Edge trên máy tính hoặc điện thoại cùng mạng LAN / Tailscale VPN để xem trực tiếp SD/HD, chụp ảnh và điều khiển PTZ.
+              Mặc định tắt. Khi bật mà chưa đặt mã PIN, Web App chỉ mở trên máy này; đặt PIN Admin hoặc Viewer để điện thoại cùng mạng LAN / Tailscale VPN truy cập được.
             </p>
           </div>
           <label className="flex items-center gap-2 font-bold text-blue-600 cursor-pointer">
@@ -759,8 +767,8 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-5 space-y-1">
-            <label className="block text-slate-500 font-medium">Địa chỉ truy cập Web App (LAN / Localhost)</label>
+          <div className="md:col-span-4 space-y-1">
+            <label className="block text-slate-500 font-medium">Địa chỉ truy cập Web App</label>
             <div className="flex flex-wrap gap-1.5">
               {(webStatus?.urls?.length ? webStatus.urls : [`http://127.0.0.1:${webCfg.port}`]).map((u) => (
                 <div
@@ -790,8 +798,8 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
             </div>
           </div>
 
-          <div className="md:col-span-2">
-            <label className="block text-slate-500 mb-1">Cổng HTTP</label>
+          <div className="md:col-span-1">
+            <label className="block text-slate-500 mb-1">Cổng</label>
             <input
               type="number"
               value={webCfg.port}
@@ -801,14 +809,47 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
           </div>
 
           <div className="md:col-span-2">
-            <label className="block text-slate-500 mb-1">Mã PIN (để trống = mở)</label>
+            <label className="block text-slate-500 mb-1">PIN Admin (mở LAN)</label>
             <input
               type="password"
               value={webCfg.pin}
               onChange={(e) => setWebCfg({ ...webCfg, pin: e.target.value })}
-              placeholder="Tùy chọn"
+              placeholder={webCfg.pin_set ? "Đã đặt PIN — để trống để giữ nguyên" : "Bắt buộc để mở LAN"}
               className="input-base"
             />
+            {webCfg.pin_set && (
+              <label className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={!!webCfg.clear_pin}
+                  onChange={(e) => setWebCfg({ ...webCfg, clear_pin: e.target.checked })}
+                  className="accent-red-600"
+                />
+                Xoá PIN Admin khi lưu
+              </label>
+            )}
+          </div>
+
+          <div className="md:col-span-2">
+            <label className="block text-slate-500 mb-1">PIN Viewer</label>
+            <input
+              type="password"
+              value={webCfg.viewer_pin || ""}
+              onChange={(e) => setWebCfg({ ...webCfg, viewer_pin: e.target.value })}
+              placeholder={webCfg.viewer_pin_set ? "Đã đặt PIN — để trống để giữ nguyên" : "Chỉ xem"}
+              className="input-base"
+            />
+            {webCfg.viewer_pin_set && (
+              <label className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={!!webCfg.clear_viewer_pin}
+                  onChange={(e) => setWebCfg({ ...webCfg, clear_viewer_pin: e.target.checked })}
+                  className="accent-red-600"
+                />
+                Xoá PIN Viewer khi lưu
+              </label>
+            )}
           </div>
 
           <div className="md:col-span-3 flex flex-wrap items-center justify-end gap-2">
@@ -838,6 +879,11 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
             </button>
           </div>
         </div>
+        {webCfg.enabled && !webCfg.pin.trim() && !(webCfg.viewer_pin || "").trim() && !webCfg.pin_set && !webCfg.viewer_pin_set && (
+          <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2">
+            Chưa có mã PIN: sau khi lưu, Web App chỉ truy cập được tại 127.0.0.1 trên máy này. Điện thoại, thiết bị LAN và tunnel sẽ bị chặn cho tới khi bạn đặt PIN.
+          </p>
+        )}
       </div>
 
       {/* 2. Cloud Quota Optimizer: Token Cache · Batching SWR · Webhook Receiver */}
@@ -938,7 +984,7 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
               <input
                 value={webhookCfg.secret}
                 onChange={(e) => setWebhookCfg({ ...webhookCfg, secret: e.target.value })}
-                placeholder="Tùy chọn bảo mật"
+                placeholder="Bắt buộc để nhận webhook"
                 className="input-base font-mono text-[11px]"
               />
               <button

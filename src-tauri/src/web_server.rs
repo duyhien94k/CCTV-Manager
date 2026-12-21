@@ -4,10 +4,11 @@ use crate::field_tools;
 use crate::media::MediaEngine;
 use crate::models::{Camera, PoeSwitchDevice, PtzCommand, WebAppConfig};
 use crate::sadp;
+use crate::secrets::verify_pin;
 use crate::drivers::dispatch_ptz;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::UdpSocket;
+use std::net::{IpAddr, UdpSocket};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -16,6 +17,115 @@ use tokio::sync::oneshot;
 pub struct WebAppHandle {
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub running_port: u16,
+    pub lan_access: bool,
+    pub auth_required: bool,
+}
+
+/// Without a PIN the Web App is a local-only tool. It must never bind the
+/// LAN interface merely because an old/default config has `enabled: true`.
+pub fn webapp_bind_addr(cfg: &WebAppConfig) -> String {
+    if cfg.lan_access_allowed() {
+        format!("0.0.0.0:{}", cfg.port)
+    } else {
+        format!("127.0.0.1:{}", cfg.port)
+    }
+}
+
+pub fn webapp_urls(cfg: &WebAppConfig) -> Vec<String> {
+    if cfg.lan_access_allowed() {
+        detect_lan_urls(cfg.port)
+    } else {
+        vec![format!("http://127.0.0.1:{}", cfg.port)]
+    }
+}
+
+fn host_without_port(value: &str) -> String {
+    let value = value.trim();
+    if let Some(rest) = value.strip_prefix('[') {
+        if let Some((host, _)) = rest.split_once(']') {
+            return host.to_ascii_lowercase();
+        }
+    }
+    value
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn is_loopback_host(value: &str) -> bool {
+    let host = host_without_port(value);
+    host == "localhost"
+        || host
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+fn origin_host(value: &str) -> Option<String> {
+    let rest = value.trim().split_once("://")?.1;
+    let authority = rest.split('/').next()?.trim();
+    if authority.is_empty() {
+        None
+    } else {
+        Some(authority.to_string())
+    }
+}
+
+/// Defense in depth for the no-PIN local mode: even if a tunnel/proxy forwards
+/// a remote request to loopback, or a browser is tricked into calling the
+/// local server cross-origin / via DNS rebinding, it is not treated as a
+/// trusted local request. Remote/LAN use requires setting a PIN first.
+fn is_local_unauthenticated_request_allowed(
+    headers: &HashMap<String, String>,
+    peer_ip: &str,
+) -> bool {
+    let peer_is_loopback = peer_ip
+        .parse::<IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false);
+    if !peer_is_loopback {
+        return false;
+    }
+    if headers.contains_key("x-forwarded-for")
+        || headers.contains_key("cf-connecting-ip")
+        || headers.contains_key("forwarded")
+        || headers.contains_key("x-real-ip")
+    {
+        return false;
+    }
+    if let Some(host) = headers.get("host") {
+        if !is_loopback_host(host) {
+            return false;
+        }
+    }
+    if let Some(origin) = headers.get("origin") {
+        match origin_host(origin) {
+            Some(host) if is_loopback_host(&host) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Viewer authorization is deny-by-default: only the read-only viewing
+/// surface is listed here. Every other `/api/*` route — including routes
+/// added in the future — requires the Admin PIN. PTZ stays available to
+/// Viewers only while the global `allow_ptz` toggle is on (checked in the
+/// PTZ handler itself).
+fn viewer_allowed(method: &str, path: &str) -> bool {
+    matches!(
+        (method, path),
+        ("GET", "/api/auth/me")
+            | ("POST", "/api/auth/logout")
+            | ("GET", "/api/info")
+            | ("GET", "/api/frame.jpeg")
+            | ("POST", "/api/webrtc")
+            | ("GET", "/api/stream.mp4")
+            | ("POST", "/api/ptz")
+    )
 }
 
 pub fn detect_lan_urls(port: u16) -> Vec<String> {
@@ -39,7 +149,9 @@ pub async fn start_webapp_server(
     media: Arc<MediaEngine>,
     quota: Arc<CloudQuotaEngine>,
 ) -> Result<WebAppHandle, String> {
-    let addr = format!("0.0.0.0:{}", cfg.port);
+    let lan_access = cfg.lan_access_allowed();
+    let auth_required = cfg.has_pin();
+    let addr = webapp_bind_addr(&cfg);
     let listener = TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("Không mở được cổng Web App {addr}: {e}"))?;
@@ -69,6 +181,8 @@ pub async fn start_webapp_server(
     Ok(WebAppHandle {
         shutdown_tx: Some(tx),
         running_port: port,
+        lan_access,
+        auth_required,
     })
 }
 
@@ -122,14 +236,43 @@ async fn handle_client(
         }
     }
 
+    let (path, query_str) = full_target.split_once('?').unwrap_or((full_target, ""));
+    let query = parse_query(query_str);
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_default();
+
+    // No PIN means local-only. The bind address already enforces this for LAN
+    // peers; this guard also covers tunnels/proxies forwarding to loopback,
+    // cross-origin browser calls, and DNS-rebinding Host headers. Cloud
+    // webhooks keep their dedicated secret check in `ingest_webhook`.
+    let is_webhook = method == "POST" && path.starts_with("/api/webhooks/");
+    if !cfg.has_pin()
+        && !is_webhook
+        && !is_local_unauthenticated_request_allowed(&headers, &peer_ip)
+    {
+        let err = json!({
+            "ok": false,
+            "error": "PIN_REQUIRED_FOR_LAN",
+            "message": "Web App chưa có mã PIN nên chỉ truy cập được trên máy này. Hãy đặt PIN Admin/Viewer để mở truy cập LAN/tunnel."
+        })
+        .to_string();
+        send_bytes(
+            &mut stream,
+            "403 Forbidden",
+            "application/json; charset=utf-8",
+            err.as_bytes(),
+        )
+        .await;
+        return;
+    }
+
     if method == "OPTIONS" {
         let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Session-Token, X-Access-Pin\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Private-Network: true\r\n\r\n";
         let _ = stream.write_all(resp.as_bytes()).await;
         return;
     }
-
-    let (path, query_str) = full_target.split_once('?').unwrap_or((full_target, ""));
-    let query = parse_query(query_str);
 
     // Public routes: HTML shell, shared JS adapter & PWA manifest
     if path == "/" || path == "/index.html" {
@@ -199,8 +342,7 @@ self.addEventListener('fetch', e => {
 
     let admin_pin = cfg.pin.trim();
     let viewer_pin = cfg.viewer_pin.trim();
-    let auth_required = !admin_pin.is_empty() || !viewer_pin.is_empty();
-    let peer_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+    let auth_required = cfg.has_pin();
 
     // Auth Login/Logout endpoints (no ?pin= query leakage)
     if method == "POST" && path == "/api/auth/login" {
@@ -213,9 +355,9 @@ self.addEventListener('fetch', e => {
         let pin = v["pin"].as_str().unwrap_or("").trim();
         let role_opt = if !auth_required {
             Some("admin")
-        } else if !admin_pin.is_empty() && pin == admin_pin {
+        } else if verify_pin(pin, admin_pin) {
             Some("admin")
-        } else if !viewer_pin.is_empty() && pin == viewer_pin {
+        } else if verify_pin(pin, viewer_pin) {
             Some("viewer")
         } else {
             None
@@ -278,10 +420,10 @@ self.addEventListener('fetch', e => {
                 send_bytes(&mut stream, "429 Too Many Requests", "application/json; charset=utf-8", err.as_bytes()).await;
                 return;
             }
-            if !admin_pin.is_empty() && legacy_pin == admin_pin {
+            if verify_pin(legacy_pin, admin_pin) {
                 clear_pin_failure(&peer_ip);
                 session_role = "admin".to_string();
-            } else if !viewer_pin.is_empty() && legacy_pin == viewer_pin {
+            } else if verify_pin(legacy_pin, viewer_pin) {
                 clear_pin_failure(&peer_ip);
                 session_role = "viewer".to_string();
             } else {
@@ -309,28 +451,12 @@ self.addEventListener('fetch', e => {
         return;
     }
 
-    // Enforce Admin-only role on write/destructive endpoints
+    // Deny-by-default: Viewers may only use the read-only viewing surface
+    // in `viewer_allowed`. All field/technician tools, inventory, logs,
+    // topology, snapshots and every write endpoint require Admin, and a
+    // newly added route is Admin-only until explicitly allowlisted.
     let is_admin = session_role == "admin";
-    let admin_only = matches!(
-        (method, path),
-        ("POST", "/api/cameras/save")
-            | ("POST", "/api/cameras/delete")
-            | ("POST", "/api/field/sadp-modify")
-            | ("POST", "/api/field/sadp-batch")
-            | ("POST", "/api/field/sadp-activate")
-            | ("POST", "/api/field/sadp-add-camera")
-            | ("POST", "/api/field/poe-reboot")
-            | ("POST", "/api/field/poe-watchdog")
-            | ("POST", "/api/field/nvr-action")
-            | ("POST", "/api/field/nvr-ntp")
-            | ("POST", "/api/field/nvr-osd")
-            | ("POST", "/api/field/nvr-buzzer")
-            | ("POST", "/api/field/nvr-backup")
-            | ("POST", "/api/field/nvr-cmos-check")
-            | ("POST", "/api/field/topology")
-            | ("POST", "/api/field/rollback")
-    );
-    if admin_only && !is_admin {
+    if !is_admin && !viewer_allowed(method, path) {
         let err = json!({ "ok": false, "error": "ADMIN_REQUIRED", "message": "Tài khoản Viewer chỉ có quyền xem — cần đăng nhập PIN Admin để thao tác ghi/reset." }).to_string();
         send_bytes(&mut stream, "403 Forbidden", "application/json; charset=utf-8", err.as_bytes()).await;
         return;
@@ -1778,1099 +1904,164 @@ fn parse_query(q: &str) -> HashMap<String, String> {
     map
 }
 
-const WEB_APP_HTML: &str = r##"<!doctype html>
-<html lang="vi">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-  <meta name="theme-color" content="#141922" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="CCTV Manager" />
-  <link rel="icon" href="/icon.png" type="image/png" />
-  <link rel="apple-touch-icon" href="/icon.png" />
-  <link rel="manifest" href="/manifest.json" />
-  <title>CCTV Manager · Mobile PWA &amp; KTV</title>
-  <style>
-    :root {
-      --bg:#f3f7fd; --bg2:#eaf1fb; --header:#ffffff; --card:#ffffff; --item-bg:#f4f8fd;
-      --border:#d9e5f5; --text:#1e293b; --muted:#64748b;
-      --gold:#2563eb; --gold-hi:#3b82f6; --gold-soft:#eff6ff; --gold-border:#bfdbfe;
-      --icon-ink:#2563eb; --icon-gold:#06b6d4;
-      --btn-pri-text:#ffffff; --green:#059669; --green-soft:rgba(16,185,129,.12); --danger:#ef4444;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
-    html.dark {
-      --bg:#080d18; --bg2:#0d1526; --header:#0c1425; --card:#101a30; --item-bg:#13203b;
-      --border:#1e3156; --text:#e2e8f0; --muted:#94a3b8;
-      --gold:#38bdf8; --gold-hi:#2563eb; --gold-soft:#132242; --gold-border:#254073;
-      --icon-ink:#38bdf8; --icon-gold:#22d3ee;
-      --btn-pri-text:#ffffff; --green:#34d399; --green-soft:rgba(52,211,153,.14); --danger:#f87171;
+
+    #[test]
+    fn webapp_is_disabled_and_local_only_by_default() {
+        let cfg = WebAppConfig::default();
+        assert!(!cfg.enabled);
+        assert!(!cfg.has_pin());
+        assert_eq!(webapp_bind_addr(&cfg), "127.0.0.1:8088");
+        assert_eq!(webapp_urls(&cfg), vec!["http://127.0.0.1:8088"]);
     }
-    .logo-dark { display:none; }
-    .logo-light { display:block; }
-    html.dark .logo-dark { display:block; }
-    html.dark .logo-light { display:none; }
-    * { box-sizing:border-box; margin:0; padding:0; font-family:Inter,Segoe UI,system-ui,-apple-system,sans-serif; -webkit-tap-highlight-color:transparent; }
-    body { background:linear-gradient(180deg,var(--bg),var(--bg2)); color:var(--text); min-height:100vh; display:flex; flex-direction:column; padding-bottom:env(safe-area-inset-bottom); }
-    header { position:sticky; top:0; z-index:25; background:var(--header); border-bottom:1px solid var(--border); padding:10px 14px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
-    .brand { display:flex; align-items:center; gap:9px; font-weight:700; font-size:14px; letter-spacing:-.01em; }
-    .controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-    .seg { display:inline-flex; background:var(--item-bg); border:1px solid var(--border); border-radius:11px; padding:2px; }
-    button, select, input { font:inherit; color:inherit; }
-    .btn { background:var(--card); border:1px solid var(--border); padding:6px 11px; border-radius:10px; font-size:12px; font-weight:600; cursor:pointer; transition:all .15s; }
-    .btn:hover, .btn:active { border-color:var(--gold); }
-    .btn.active, .btn.primary { background:linear-gradient(135deg,var(--gold-hi),var(--gold)); border-color:transparent; color:var(--btn-pri-text); font-weight:700; }
-    .btn.sd { background:var(--gold-soft); border-color:var(--gold-border); color:var(--gold); font-weight:700; }
-    .seg button { background:transparent; border:none; padding:5px 10px; border-radius:8px; font-size:11.5px; font-weight:700; cursor:pointer; color:var(--muted); transition:all .15s; }
-    .seg button.active { background:linear-gradient(135deg,var(--gold-hi),var(--gold)); color:var(--btn-pri-text); }
-    .seg button.active-sd { background:var(--gold-soft); color:var(--gold); border:1px solid var(--gold-border); }
-    main { flex:1; padding:12px; display:grid; grid-template-columns:1fr 300px; gap:12px; min-height:0; }
-    @media (max-width:960px) { main { grid-template-columns:1fr; padding-bottom:74px; } .field-wrap { padding-bottom:74px !important; } }
-    .grid-wrap { display:grid; gap:10px; align-content:start; }
-    .grid-1 { grid-template-columns:1fr; }
-    .grid-4 { grid-template-columns:repeat(2,1fr); }
-    .grid-9 { grid-template-columns:repeat(3,1fr); }
-    @media (max-width:640px) { .grid-4, .grid-9 { grid-template-columns:1fr; } }
-    .cell { position:relative; aspect-ratio:16/9; background:#090c12; border:1.5px solid var(--border); border-radius:14px; overflow:hidden; cursor:pointer; box-shadow:0 3px 12px rgba(0,0,0,.12); }
-    .cell.selected { border-color:var(--gold); box-shadow:0 0 0 2px rgba(202,164,103,.32); }
-    .cell video, .cell img { width:100%; height:100%; object-fit:contain; background:#000; display:block; }
-    .osd { position:absolute; top:8px; left:8px; background:rgba(16,20,28,.76); backdrop-filter:blur(6px); color:#f3efe8; padding:3px 9px; border-radius:9px; font-size:11px; font-weight:600; display:flex; align-items:center; gap:6px; z-index:4; border:1px solid rgba(212,178,120,.25); }
-    .dot { width:7px; height:7px; border-radius:50%; background:#34d399; }
-    .tag { padding:1px 6px; border-radius:6px; font-size:10px; background:rgba(212,178,120,.22); color:#f0d49c; }
-    .tag.hd { background:#c6a164; color:#14181f; font-weight:700; }
-    .cell-tools { position:absolute; bottom:8px; right:8px; display:flex; gap:5px; z-index:4; }
-    .cell-tools button { background:rgba(16,20,28,.78); border:1px solid rgba(212,178,120,.3); color:#f3efe8; border-radius:8px; padding:4px 9px; font-size:11px; cursor:pointer; }
-    .panel { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; display:flex; flex-direction:column; gap:14px; height:fit-content; box-shadow:0 2px 12px rgba(45,36,20,.05); }
-    .panel h3 { font-size:13px; color:var(--text); display:flex; justify-content:space-between; align-items:center; }
-    .ptz-pad { width:178px; height:178px; margin:0 auto; border-radius:50%; background:var(--item-bg); border:1.5px solid var(--gold-border); display:grid; grid-template-columns:repeat(3,1fr); grid-template-rows:repeat(3,1fr); place-items:center; padding:8px; }
-    .ptz-pad button { width:42px; height:42px; border-radius:50%; border:1px solid var(--border); background:var(--card); color:var(--text); font-weight:700; cursor:pointer; touch-action:none; }
-    .ptz-pad button:active { background:var(--gold); color:var(--btn-pri-text); border-color:var(--gold); }
-    .ptz-pad .stop { background:linear-gradient(135deg,var(--gold-hi),var(--gold)); border-color:transparent; color:var(--btn-pri-text); }
-    .presets { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; }
-    .cam-list { display:flex; flex-direction:column; gap:6px; max-height:220px; overflow:auto; }
-    .cam-item { padding:8px 10px; border-radius:11px; background:var(--item-bg); border:1px solid var(--border); font-size:12px; display:flex; justify-content:space-between; align-items:center; cursor:pointer; }
-    .cam-item.active { border-color:var(--gold); background:var(--gold-soft); color:var(--gold); font-weight:700; }
-    .pin-overlay { position:fixed; inset:0; background:rgba(16,20,28,.88); backdrop-filter:blur(8px); display:none; align-items:center; justify-content:center; z-index:50; padding:16px; }
-    .pin-box { background:var(--card); border:1px solid var(--gold-border); border-radius:18px; padding:22px; width:100%; max-width:340px; display:flex; flex-direction:column; gap:12px; }
-    .pin-box input { background:var(--item-bg); border:1px solid var(--border); border-radius:10px; padding:10px 12px; font-size:14px; }
-    .toast { position:fixed; bottom:74px; right:16px; left:auto; max-width:calc(100vw - 32px); background:var(--card); color:var(--text); border:1.5px solid var(--gold); padding:10px 14px; border-radius:12px; font-size:12px; font-weight:600; display:none; z-index:60; box-shadow:0 8px 24px rgba(0,0,0,.22); }
-    .field-wrap { display:none; padding:12px; max-width:1080px; width:100%; margin:0 auto; gap:12px; flex-direction:column; }
-    .field-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:12px; }
-    .fcard { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; display:flex; flex-direction:column; gap:10px; box-shadow:0 2px 10px rgba(45,36,20,.04); }
-    .fcard h3 { font-size:13px; color:var(--gold); letter-spacing:.01em; display:flex; align-items:center; justify-content:space-between; gap:8px; }
-    .h3t { display:inline-flex; align-items:center; gap:7px; }
-    .ico { width:16px; height:16px; flex-shrink:0; display:inline-block; vertical-align:-3px; }
-    .ico-lg { width:20px; height:20px; flex-shrink:0; display:block; }
-    .btn-ico { display:inline-flex; align-items:center; justify-content:center; gap:5px; }
-    .frow { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
-    .finp { background:var(--item-bg); border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:12.5px; flex:1; min-width:90px; }
-    .finp:focus { outline:none; border-color:var(--gold); }
-    .ports-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(70px,1fr)); gap:6px; }
-    .pbtn { background:var(--item-bg); border:1px solid var(--border); border-radius:9px; padding:7px 6px; font-size:10.5px; text-align:left; cursor:pointer; }
-    .pbtn.used { border-color:var(--gold); background:var(--gold-soft); }
-    .pbtn:active { background:var(--gold); color:var(--btn-pri-text); }
-    .mono { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:var(--muted); white-space:pre-wrap; }
-    .lux-item { background:var(--item-bg); border:1px solid var(--border); border-radius:12px; padding:10px; transition:border-color .15s; }
-    .lux-item.sel { border-color:var(--gold); background:var(--gold-soft); }
-    .pill-ok { background:var(--green-soft); color:var(--green); padding:2px 7px; border-radius:99px; font-size:10px; font-weight:700; }
-    .pill-warn { background:var(--gold-soft); color:var(--gold); border:1px solid var(--gold-border); padding:2px 7px; border-radius:99px; font-size:10px; font-weight:700; }
-    .pill-err { background:rgba(220,38,38,.14); color:var(--danger); padding:2px 7px; border-radius:99px; font-size:10px; font-weight:700; }
-    .mob-nav { display:none; }
-    @media (max-width:768px) {
-      #appTabSeg { display:none; }
-      .mob-nav { position:fixed; bottom:0; left:0; right:0; z-index:30; display:grid; grid-template-columns:repeat(3,1fr); background:var(--header); border-top:1px solid var(--border); padding:6px 10px calc(6px + env(safe-area-inset-bottom)); gap:6px; }
-      .mob-nav button { background:transparent; border:1px solid transparent; border-radius:12px; padding:7px 4px; font-size:11px; font-weight:700; color:var(--muted); display:flex; flex-direction:column; align-items:center; gap:2px; cursor:pointer; }
-      .mob-nav button.active { background:var(--gold-soft); border-color:var(--gold-border); color:var(--gold); }
+
+    #[test]
+    fn whitespace_pin_does_not_open_lan() {
+        let cfg = WebAppConfig {
+            enabled: true,
+            pin: "   ".to_string(),
+            viewer_pin: String::new(),
+            ..WebAppConfig::default()
+        };
+        assert!(!cfg.lan_access_allowed());
+        assert_eq!(webapp_bind_addr(&cfg), "127.0.0.1:8088");
     }
-  </style>
-<script src="/cctv-shared.js"></script>
-</head>
-<body>
-  <!-- Unified Duotone Champagne Gold SVG Sprite (matching Desktop FluentIcons) -->
-  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
-    <symbol id="ic-live" viewBox="0 0 24 24" fill="none">
-      <rect x="2.5" y="6.5" width="13" height="11" rx="2.2" stroke="var(--icon-ink)" stroke-width="1.8"/>
-      <path d="M15.5 9.8l5-2.6a.7.7 0 0 1 1 .6v8.4a.7.7 0 0 1-1 .6l-5-2.6" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linejoin="round"/>
-      <circle cx="7" cy="10.5" r="1.1" fill="var(--icon-gold)"/>
-    </symbol>
-    <symbol id="ic-tools" viewBox="0 0 24 24" fill="none">
-      <path d="M17.2 5.8a3.8 3.8 0 0 0-4.8 4.8l-6.2 6.2a1.6 1.6 0 1 0 2.2 2.2l6.2-6.2a3.8 3.8 0 0 0 4.8-4.8l-2.2 2.2-2-2 2-2.4z" stroke="var(--icon-ink)" stroke-width="1.75" stroke-linejoin="round"/>
-      <path d="M6.2 6.2l3 3m5.8 5.8l3.2 3.2" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
-    </symbol>
-    <symbol id="ic-sadp" viewBox="0 0 24 24" fill="none">
-      <circle cx="11" cy="11" r="6.5" stroke="var(--icon-ink)" stroke-width="1.8"/>
-      <path d="M15.8 15.8L20 20" stroke="var(--icon-gold)" stroke-width="2" stroke-linecap="round"/>
-      <path d="M11 7.5l1.1 2.4 2.4 1.1-2.4 1.1-1.1 2.4-1.1-2.4-2.4-1.1 2.4-1.1 1.1-2.4z" stroke="var(--icon-gold)" stroke-width="1.5" stroke-linejoin="round"/>
-    </symbol>
-    <symbol id="ic-nvr" viewBox="0 0 24 24" fill="none">
-      <rect x="3.5" y="12.5" width="17" height="6.8" rx="2" stroke="var(--icon-ink)" stroke-width="1.8"/>
-      <circle cx="7.5" cy="15.9" r="1.1" fill="var(--icon-gold)"/>
-      <path d="M11 15.9h6" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
-      <path d="M8.5 9.2a5.2 5.2 0 0 1 7 0M6.2 6.8a8.5 8.5 0 0 1 11.6 0" stroke="var(--icon-gold)" stroke-width="1.7" stroke-linecap="round"/>
-    </symbol>
-    <symbol id="ic-poe" viewBox="0 0 24 24" fill="none">
-      <rect x="3.5" y="5" width="17" height="14" rx="2.2" stroke="var(--icon-ink)" stroke-width="1.8"/>
-      <path d="M7 9h10v4.8h-2.2v2.2H9.2v-2.2H7V9z" stroke="var(--icon-gold)" stroke-width="1.6" stroke-linejoin="round"/>
-      <path d="M9.8 9v2M12 9v2M14.2 9v2" stroke="var(--icon-ink)" stroke-width="1.5" stroke-linecap="round"/>
-    </symbol>
-    <symbol id="ic-calc" viewBox="0 0 24 24" fill="none">
-      <path d="M4.5 5.5v13a1.5 1.5 0 0 0 1.5 1.5h13.5" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linecap="round"/>
-      <path d="M8.5 16.5v-4.5M12.5 16.5V8M16.5 16.5v-6.5M20 16.5v-3" stroke="var(--icon-gold)" stroke-width="2" stroke-linecap="round"/>
-    </symbol>
-    <symbol id="ic-home" viewBox="0 0 24 24" fill="none">
-      <path d="M4 11l8-6.5L20 11v8.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19.5V11z" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linejoin="round"/>
-      <path d="M9.5 21v-6h5v6" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linejoin="round"/>
-    </symbol>
-    <symbol id="ic-snap" viewBox="0 0 24 24" fill="none">
-      <path d="M4 8.5h3.2l1.6-2.5h6.4l1.6 2.5H20a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 4 8.5z" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linejoin="round"/>
-      <circle cx="12" cy="14" r="3.2" stroke="var(--icon-gold)" stroke-width="1.8"/>
-    </symbol>
-    <symbol id="ic-lock" viewBox="0 0 24 24" fill="none">
-      <path d="M8 10.5V8a4 4 0 0 1 8 0v2.5" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linecap="round"/>
-      <rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2" stroke="var(--icon-ink)" stroke-width="1.8"/>
-      <circle cx="12" cy="14.8" r="1.2" fill="var(--icon-gold)"/>
-      <path d="M12 16v1.8" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
-    </symbol>
-    <symbol id="ic-layers" viewBox="0 0 24 24" fill="none">
-      <path d="M12 4L3.5 8.5 12 13l8.5-4.5L12 4z" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linejoin="round"/>
-      <path d="M3.5 12.5L12 17l8.5-4.5M3.5 16.5L12 21l8.5-4.5" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    </symbol>
-    <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none">
-      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      <path d="M19.5 4.5V9H15" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    </symbol>
-    <symbol id="ic-sun" viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="4" stroke="var(--icon-gold)" stroke-width="1.9"/>
-      <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
-    </symbol>
-    <symbol id="ic-moon" viewBox="0 0 24 24" fill="none">
-      <path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z" stroke="var(--icon-gold)" stroke-width="1.9" stroke-linejoin="round"/>
-    </symbol>
-    <symbol id="ic-auto" viewBox="0 0 24 24" fill="none">
-      <rect x="3.5" y="5" width="17" height="11.5" rx="2" stroke="var(--icon-ink)" stroke-width="1.8"/>
-      <path d="M12 16.5V20M8.5 20h7" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
-    </symbol>
-  </svg>
-  <header>
-    <div class="brand">
-      <img src="/icon-light.png" alt="CCTV Manager" class="logo-light" style="width:32px;height:32px;object-fit:contain;flex-shrink:0" />
-      <img src="/icon-dark.png" alt="CCTV Manager" class="logo-dark" style="width:32px;height:32px;object-fit:contain;flex-shrink:0" />
-      <div>
-        <div>CCTV Manager</div>
-        <div style="font-size:10px;color:var(--gold);font-weight:600">iOS / Android PWA · KTV</div>
-      </div>
-    </div>
-    <div class="controls">
-      <div class="seg" id="appTabSeg">
-        <button data-tab="live" class="active">Giám sát</button>
-        <button data-tab="field">KTV Thi công</button>
-        <button data-tab="sadp">SADP Tools</button>
-      </div>
-      <div class="seg" id="layoutSeg">
-        <button data-l="1">1</button>
-        <button data-l="4" class="active">4</button>
-        <button data-l="9">9</button>
-      </div>
-      <div class="seg" id="qualSeg">
-        <button data-q="sd" class="active-sd">SD</button>
-        <button data-q="hd">HD</button>
-      </div>
-      <select id="modeSel" class="btn">
-        <option value="webrtc">Auto (WebRTC)</option>
-        <option value="mjpeg">JPEG</option>
-        <option value="mp4">MP4</option>
-      </select>
-      <button class="btn btn-ico" id="themeBtn" onclick="cycleTheme()" title="Chuyển Sáng / Tối / Tự động"><svg class="ico"><use href="#ic-auto"/></svg></button>
-      <button class="btn btn-ico" onclick="loadInfo()" title="Làm mới"><svg class="ico"><use href="#ic-refresh"/></svg></button>
-    </div>
-  </header>
 
-  <main id="liveMain">
-    <section id="grid" class="grid-wrap grid-4"></section>
+    #[test]
+    fn admin_or_viewer_pin_allows_lan_bind() {
+        let admin = WebAppConfig {
+            enabled: true,
+            pin: "123456".to_string(),
+            ..WebAppConfig::default()
+        };
+        assert_eq!(webapp_bind_addr(&admin), "0.0.0.0:8088");
 
-    <aside class="panel">
-      <h3>
-        <span>Điều khiển PTZ</span>
-        <span id="selCamLabel" style="font-size:11px;color:var(--gold);font-weight:700">Chưa chọn cam</span>
-      </h3>
-      <div class="ptz-pad">
-        <button data-p="-1" data-t="1">↖</button>
-        <button data-p="0" data-t="1">↑</button>
-        <button data-p="1" data-t="1">↗</button>
-        <button data-p="-1" data-t="0">←</button>
-        <button class="stop" onclick="ptzCmd('stop')">■</button>
-        <button data-p="1" data-t="0">→</button>
-        <button data-p="-1" data-t="-1">↙</button>
-        <button data-p="0" data-t="-1">↓</button>
-        <button data-p="1" data-t="-1">↘</button>
-      </div>
-      <div style="display:flex;gap:6px;justify-content:center">
-        <button class="btn btn-ico" onclick="ptzCmd('home')"><svg class="ico"><use href="#ic-home"/></svg>Home</button>
-        <button class="btn btn-ico" onclick="takeSnap()"><svg class="ico"><use href="#ic-snap"/></svg>Chụp ảnh</button>
-      </div>
-      <div>
-        <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Preset nhanh</div>
-        <div class="presets">
-          <button class="btn" onclick="ptzCmd('goto_preset',0,0,'1')">P1</button>
-          <button class="btn" onclick="ptzCmd('goto_preset',0,0,'2')">P2</button>
-          <button class="btn" onclick="ptzCmd('goto_preset',0,0,'3')">P3</button>
-          <button class="btn" onclick="ptzCmd('goto_preset',0,0,'4')">P4</button>
-        </div>
-      </div>
-      <div>
-        <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Danh sách Camera (<span id="camCount">0</span>)</div>
-        <div id="camList" class="cam-list"></div>
-      </div>
-    </aside>
-  </main>
-
-  <section id="fieldMain" class="field-wrap">
-    <div class="field-grid">
-      <div class="fcard">
-        <h3><span class="h3t"><svg class="ico"><use href="#ic-sadp"/></svg>Quét Cổng CCTV &amp; Đo Ping (Trên mạng LAN PC)</span></h3>
-        <div class="frow">
-          <input id="ftIp" class="finp" placeholder="VD: 192.168.1.64" />
-          <button class="btn primary" onclick="ftScanPorts()">Quét 11 cổng</button>
-          <button class="btn" onclick="ftPing()">Đo Ping</button>
-        </div>
-        <div id="ftNetOut" class="mono">Nhập IP camera / đầu thu / Switch để kiểm tra kết nối trực tiếp...</div>
-      </div>
-
-      <div class="fcard">
-        <h3><span class="h3t"><svg class="ico"><use href="#ic-calc"/></svg>Tính nhanh Ổ cứng &amp; Sụt áp cáp 12V</span></h3>
-        <div class="frow">
-          <input id="ftCams" type="number" class="finp" value="8" placeholder="Số cam" />
-          <select id="ftRes" class="finp">
-            <option value="2">2MP H.265</option>
-            <option value="3" selected>4MP H.265</option>
-            <option value="5.5">8MP H.265</option>
-          </select>
-          <input id="ftDays" type="number" class="finp" value="30" placeholder="Ngày" />
-          <button class="btn primary" onclick="ftCalcQuick()">Tính</button>
-        </div>
-        <div class="frow">
-          <input id="ftLen" type="number" class="finp" value="40" placeholder="Dài dây (m)" />
-          <select id="ftWire" class="finp">
-            <option value="0.188">Cat5e Đồng</option>
-            <option value="0.31">Cat5e Nhôm CCA</option>
-            <option value="0.072">Dây đôi 2x0.5</option>
-          </select>
-          <input id="ftWatt" type="number" class="finp" value="10" placeholder="Watt" />
-        </div>
-        <div id="ftCalcOut" class="mono">Nhấn Tính để xem dung lượng ổ cứng &amp; điện áp cuối dây 12V.</div>
-      </div>
-    </div>
-
-    <div class="fcard">
-      <h3><span class="h3t"><svg class="ico"><use href="#ic-nvr"/></svg>Đầu thu NVR/DVR (Quản lý không cần IE)</span><button class="btn btn-ico" style="padding:4px 9px" onclick="loadFieldInfra()"><svg class="ico"><use href="#ic-refresh"/></svg>Tải lại</button></h3>
-      <div class="lux-item" style="margin-bottom:10px">
-        <div style="font-weight:700;color:var(--gold);margin-bottom:6px">+ Thêm Camera Thủ Công (Đa Hãng)</div>
-        <div class="frow">
-          <input id="camAddIp" placeholder="IP camera (VD: 192.168.1.64)" style="flex:1;min-width:130px" />
-          <select id="camAddBrand" style="max-width:130px">
-            <option>Hikvision</option><option>Dahua</option><option>KBVision</option><option>IMOU</option>
-            <option>EZVIZ</option><option>XMeye</option><option>Tapo</option><option>Uniview</option><option>Hi3510</option>
-          </select>
-          <input id="camAddUser" value="admin" placeholder="User" style="max-width:95px" />
-          <input id="camAddPass" type="password" placeholder="Mật khẩu" style="max-width:120px" />
-          <input id="camAddPort" type="number" value="554" placeholder="Port" style="max-width:74px" />
-          <input id="camAddCh" type="number" value="1" placeholder="CH" style="max-width:56px" />
-          <button class="btn primary" onclick="camAddManual()">+ Lưu</button>
-        </div>
-      </div>
-      <div id="ftNvrList" style="display:flex;flex-direction:column;gap:8px;font-size:12px">Đang tải...</div>
-      <pre id="ftInfraOut" style="display:none;background:var(--item);border:1px solid var(--border);border-radius:10px;padding:10px;font-size:11px;white-space:pre-wrap;margin-top:8px;max-height:220px;overflow:auto"></pre>
-    </div>
-
-    <div class="fcard">
-      <h3><span class="h3t"><svg class="ico"><use href="#ic-poe"/></svg>Switch PoE &amp; Reset nguồn từng cổng (Chạm vào cổng để Reset PoE)</span></h3>
-      <div id="ftSwList" style="display:flex;flex-direction:column;gap:10px;font-size:12px">Đang tải...</div>
-    </div>
-  </section>
-
-  <section id="sadpMain" class="field-wrap">
-    <div class="fcard">
-      <h3><span class="h3t"><svg class="ico"><use href="#ic-sadp"/></svg>SADP Tools / ConfigTool Đa Hãng (Hikvision · Dahua · IMOU · ONVIF)</span></h3>
-      <div class="frow">
-        <button class="btn primary btn-ico" id="sadpScanBtn" onclick="sadpScan()"><svg class="ico"><use href="#ic-refresh"/></svg>Quét thiết bị LAN</button>
-        <input id="sadpFilter" class="finp" placeholder="Lọc IP, MAC, Serial, Model..." oninput="renderSadpList()" />
-        <button class="btn sd btn-ico" id="sadpBatchBtn" style="display:none" onclick="openSadpBatch()"><svg class="ico"><use href="#ic-layers"/></svg>Đổi IP hàng loạt</button>
-      </div>
-      <div id="sadpList" style="display:flex;flex-direction:column;gap:8px;font-size:12px">Bấm "Quét thiết bị LAN" để dò xuyên lớp mạng (UDP 37020 / 37810 / 3702).</div>
-    </div>
-
-    <div class="fcard" id="sadpDetailCard" style="display:none">
-      <h3 id="sadpDetailTitle">Cấu hình thiết bị</h3>
-      <div id="sadpDetailMeta" class="mono"></div>
-      <div class="frow">
-        <input id="sdNewIp" class="finp" placeholder="IPv4 mới" />
-        <input id="sdMask" class="finp" value="255.255.255.0" placeholder="Subnet Mask" />
-      </div>
-      <div class="frow">
-        <input id="sdGw" class="finp" placeholder="Gateway" />
-        <input id="sdPort" type="number" class="finp" value="80" placeholder="HTTP Port" />
-        <label style="font-size:12px;display:flex;align-items:center;gap:4px"><input id="sdDhcp" type="checkbox" /> DHCP</label>
-      </div>
-      <div class="frow">
-        <input id="sdUser" class="finp" value="admin" placeholder="User" />
-        <input id="sdPass" type="password" class="finp" placeholder="Mật khẩu thiết bị" />
-      </div>
-      <div class="frow">
-        <button class="btn primary" onclick="sadpModify()">Áp dụng Đổi IP</button>
-        <button class="btn sd" onclick="sadpAddToApp()">+ Thêm vào App</button>
-        <button class="btn" id="sdResetBtn" onclick="sadpResetXml()">Tải XML Reset MK</button>
-      </div>
-      <div id="sdActBox" style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
-        <div style="font-size:11.5px;color:var(--gold);font-weight:700">Kích hoạt thiết bị Hikvision mới (Inactive → Active)</div>
-        <div class="frow">
-          <input id="sdActPass" type="password" class="finp" placeholder="Mật khẩu kích hoạt mới (8-16 ký tự)" />
-          <button class="btn sd" onclick="sadpActivate()">Kích hoạt</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="fcard" id="sadpBatchCard" style="display:none">
-      <h3><span class="h3t"><svg class="ico"><use href="#ic-layers"/></svg>Đổi IP hàng loạt tự tăng dần (<span id="sdBatchCount">0</span> thiết bị)</span></h3>
-      <div class="frow">
-        <input id="sbStartIp" class="finp" value="192.168.1.101" placeholder="IP bắt đầu" />
-        <input id="sbMask" class="finp" value="255.255.255.0" placeholder="Subnet" />
-        <input id="sbGw" class="finp" value="192.168.1.1" placeholder="Gateway" />
-      </div>
-      <div class="frow">
-        <input id="sbUser" class="finp" value="admin" placeholder="Tài khoản chung" />
-        <input id="sbPass" type="password" class="finp" placeholder="Mật khẩu chung" />
-        <button class="btn primary" onclick="sadpRunBatch()">Thực hiện</button>
-        <button class="btn" onclick="document.getElementById('sadpBatchCard').style.display='none'">Đóng</button>
-      </div>
-      <div id="sbResult" class="mono"></div>
-    </div>
-  </section>
-
-  <nav class="mob-nav" id="mobNav">
-    <button data-tab="live" class="active"><svg class="ico-lg"><use href="#ic-live"/></svg><span>Giám sát</span></button>
-    <button data-tab="field"><svg class="ico-lg"><use href="#ic-tools"/></svg><span>KTV Thi công</span></button>
-    <button data-tab="sadp"><svg class="ico-lg"><use href="#ic-sadp"/></svg><span>SADP Tools</span></button>
-  </nav>
-
-  <div id="pinModal" class="pin-overlay">
-    <div class="pin-box">
-      <div style="font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px"><svg class="ico-lg"><use href="#ic-lock"/></svg>Nhập mã PIN Web App</div>
-      <div style="font-size:12px;color:var(--muted)">Hệ thống đang bật bảo vệ truy cập qua mạng LAN/VPN.</div>
-      <input id="pinInput" type="password" placeholder="Nhập mã PIN..." />
-      <button class="btn primary" style="padding:10px" onclick="submitPin()">Mở khóa</button>
-    </div>
-  </div>
-  <div id="toast" class="toast"></div>
-
-<script>
-let SESSION_TOKEN = sessionStorage.getItem('cctv_session_token') || '';
-let SESSION_ROLE = sessionStorage.getItem('cctv_session_role') || 'viewer';
-let cameras = [];
-let layout = 4;
-let quality = 'sd';
-let mode = 'webrtc';
-let selectedCamId = null;
-let cleanups = [];
-
-function notify(msg) {
-  const t = document.getElementById('toast');
-  t.textContent = msg; t.style.display = 'block';
-  clearTimeout(window._tt);
-  window._tt = setTimeout(() => t.style.display = 'none', 2600);
-}
-function pinQs() { return ''; }
-function headers() { return SESSION_TOKEN ? { 'Authorization': 'Bearer ' + SESSION_TOKEN } : {}; }
-
-async function submitPin() {
-  const pinVal = document.getElementById('pinInput').value.trim();
-  try {
-    const lr = await fetch('/api/auth/login', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin: pinVal })
-    });
-    const ld = await lr.json().catch(() => ({}));
-    if (lr.status === 429) { notify(ld.message || 'Thử lại sau 60 giây'); return; }
-    if (!lr.ok || !ld.ok) { notify(ld.message || 'Mã PIN không đúng'); return; }
-    SESSION_TOKEN = ld.token || '';
-    SESSION_ROLE = ld.role || 'viewer';
-    sessionStorage.setItem('cctv_session_token', SESSION_TOKEN);
-    sessionStorage.setItem('cctv_session_role', SESSION_ROLE);
-    localStorage.removeItem('cctv_web_pin');
-    document.getElementById('pinModal').style.display = 'none';
-    notify('Đã đăng nhập (' + SESSION_ROLE.toUpperCase() + ')');
-    loadInfo();
-  } catch (e) {
-    notify('Lỗi đăng nhập: ' + e.message);
-  }
-}
-
-async function loadInfo() {
-  try {
-    const r = await fetch('/api/info', { credentials: 'same-origin', headers: headers() });
-    if (r.status === 401) {
-      document.getElementById('pinModal').style.display = 'flex';
-      return;
+        let viewer = WebAppConfig {
+            enabled: true,
+            viewer_pin: "654321".to_string(),
+            ..WebAppConfig::default()
+        };
+        assert_eq!(webapp_bind_addr(&viewer), "0.0.0.0:8088");
     }
-    const data = await r.json();
-    cameras = data.cameras || [];
-    document.getElementById('camCount').textContent = cameras.length;
-    if (!selectedCamId && cameras.length > 0) selectedCamId = cameras[0].id;
-    renderCamList();
-    renderGrid();
-  } catch (e) {
-    notify('Không thể kết nối máy chủ CCTV');
-  }
-}
 
-function renderCamList() {
-  const el = document.getElementById('camList');
-  el.innerHTML = '';
-  cameras.forEach(c => {
-    const div = document.createElement('div');
-    div.className = 'cam-item' + (c.id === selectedCamId ? ' active' : '');
-    div.innerHTML = `<span><b>${escH(c.name)}</b><br><span style="font-size:10px;color:#94a3b8">${escH(c.brand)} · ${escH(c.ip)}</span></span><span class="dot" style="background:${c.status==='online'?'#10b981':'#64748b'}"></span>`;
-    div.onclick = () => {
-      selectedCamId = c.id;
-      document.getElementById('selCamLabel').textContent = c.name;
-      renderCamList();
-      if (layout === 1) renderGrid();
-      else highlightSelected();
-    };
-    el.appendChild(div);
-  });
-  const sel = cameras.find(c => c.id === selectedCamId);
-  document.getElementById('selCamLabel').textContent = sel ? sel.name : 'Chưa chọn cam';
-}
-
-function highlightSelected() {
-  document.querySelectorAll('.cell').forEach(el => {
-    el.classList.toggle('selected', el.dataset.id === selectedCamId);
-  });
-}
-
-function clearStreams() {
-  cleanups.forEach(fn => { try { fn(); } catch {} });
-  cleanups = [];
-}
-
-function renderGrid() {
-  clearStreams();
-  const grid = document.getElementById('grid');
-  grid.className = 'grid-wrap grid-' + layout;
-  grid.innerHTML = '';
-  let list = layout === 1 && selectedCamId
-    ? cameras.filter(c => c.id === selectedCamId)
-    : cameras.slice(0, layout);
-  if (list.length === 0) {
-    grid.innerHTML = '<div style="padding:40px;text-align:center;color:#94a3b8;grid-column:1/-1">Chưa có camera nào trong hệ thống. Hãy thêm camera trên ứng dụng máy tính.</div>';
-    return;
-  }
-  list.forEach(cam => {
-    const cell = document.createElement('div');
-    cell.className = 'cell' + (cam.id === selectedCamId ? ' selected' : '');
-    cell.dataset.id = cam.id;
-    cell.onclick = () => {
-      selectedCamId = cam.id;
-      renderCamList();
-      highlightSelected();
-    };
-    cell.ondblclick = () => {
-      selectedCamId = cam.id;
-      layout = layout === 1 ? 4 : 1;
-      syncLayoutButtons();
-      renderGrid();
-    };
-    cell.innerHTML = `
-      <div class="osd"><span class="dot"></span><span>${cam.name}</span><span class="tag ${quality==='hd'?'hd':''}">${quality.toUpperCase()}</span></div>
-      <div class="cell-tools">
-        <button onclick="event.stopPropagation();selectedCamId='${cam.id}';takeSnap()">📷</button>
-      </div>`;
-    grid.appendChild(cell);
-    mountStream(cell, cam);
-  });
-}
-
-function mountStream(cell, cam) {
-  if (mode === 'mjpeg') {
-    const img = document.createElement('img');
-    cell.appendChild(img);
-    let stop = false, blobUrl = null;
-    const ctrl = new AbortController();
-    (async () => {
-      while (!stop) {
-        try {
-          const r = await fetch(`/api/frame.jpeg?id=${encodeURIComponent(cam.id)}&q=${quality}${pinQs()}&t=${Date.now()}`, { signal: ctrl.signal });
-          if (r.ok) {
-            const b = await r.blob();
-            if (!stop && b.size > 100) {
-              const u = URL.createObjectURL(b);
-              if (blobUrl) URL.revokeObjectURL(blobUrl);
-              blobUrl = u;
-              img.src = u;
-            }
-          }
-        } catch {}
-        await new Promise(r => setTimeout(r, 220));
-      }
-    })();
-    cleanups.push(() => { stop = true; ctrl.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); });
-    return;
-  }
-
-  const video = document.createElement('video');
-  video.autoplay = true; video.muted = true; video.playsInline = true;
-  cell.appendChild(video);
-
-  if (mode === 'mp4') {
-    video.src = `/api/stream.mp4?id=${encodeURIComponent(cam.id)}&q=${quality}${pinQs()}&t=${Date.now()}`;
-    video.play().catch(() => {});
-    cleanups.push(() => { video.pause(); video.removeAttribute('src'); video.load(); });
-    return;
-  }
-
-  let pc = new RTCPeerConnection({ iceServers: [] });
-  const ctrl = new AbortController();
-  pc.addTransceiver('video', { direction: 'recvonly' });
-  pc.addTransceiver('audio', { direction: 'recvonly' });
-  pc.ontrack = ev => { if (ev.streams[0]) video.srcObject = ev.streams[0]; };
-  (async () => {
-    try {
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      const timer = setTimeout(() => ctrl.abort(), 9000);
-      const r = await fetch(`/api/webrtc?id=${encodeURIComponent(cam.id)}&q=${quality}${pinQs()}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/sdp', ...headers() }, body: offer.sdp, signal: ctrl.signal
-      });
-      clearTimeout(timer);
-      if (!r.ok) throw new Error('WebRTC fail');
-      const sdp = await r.text();
-      await pc.setRemoteDescription({ type: 'answer', sdp });
-    } catch {
-      try { pc.close(); } catch {}
-      video.srcObject = null;
-      video.src = `/api/stream.mp4?id=${encodeURIComponent(cam.id)}&q=${quality}${pinQs()}&t=${Date.now()}`;
-      video.play().catch(() => {});
+    #[test]
+    fn unauthenticated_local_guard_rejects_remote_and_forwarded_requests() {
+        assert!(is_local_unauthenticated_request_allowed(
+            &headers(&[("host", "127.0.0.1:8088")]),
+            "127.0.0.1"
+        ));
+        assert!(!is_local_unauthenticated_request_allowed(
+            &headers(&[("host", "192.168.1.10:8088")]),
+            "192.168.1.20"
+        ));
+        assert!(!is_local_unauthenticated_request_allowed(
+            &headers(&[
+                ("host", "127.0.0.1:8088"),
+                ("x-forwarded-for", "203.0.113.10"),
+            ]),
+            "127.0.0.1"
+        ));
     }
-  })();
-  cleanups.push(() => { ctrl.abort(); try { pc.close(); } catch {} video.pause(); video.srcObject = null; });
-}
 
-async function ptzCmd(action, pan=0, tilt=0, preset=null) {
-  if (!selectedCamId) return notify('Hãy chọn camera trước');
-  try {
-    const r = await fetch('/api/ptz', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...headers() },
-      body: JSON.stringify({ camera_id: selectedCamId, action, pan, tilt, zoom: 0, speed: 0.6, preset })
-    });
-    const d = await r.json();
-    if (!d.ok) notify(d.error || 'Lỗi PTZ');
-    else if (action !== 'move' && action !== 'stop') notify(d.message || 'PTZ OK');
-  } catch { notify('Lỗi gửi lệnh PTZ'); }
-}
-
-function takeSnap() {
-  if (!selectedCamId) return;
-  const a = document.createElement('a');
-  a.href = `/api/frame.jpeg?id=${encodeURIComponent(selectedCamId)}&q=${quality}${pinQs()}&t=${Date.now()}`;
-  a.download = `cctv_${selectedCamId}_${Date.now()}.jpg`;
-  a.click();
-}
-
-function syncLayoutButtons() {
-  document.querySelectorAll('#layoutSeg button').forEach(b => b.classList.toggle('active', Number(b.dataset.l) === layout));
-}
-
-document.querySelectorAll('#layoutSeg button').forEach(b => b.onclick = () => {
-  layout = Number(b.dataset.l); syncLayoutButtons(); renderGrid();
-});
-document.querySelectorAll('#qualSeg button').forEach(b => b.onclick = () => {
-  quality = b.dataset.q;
-  document.querySelectorAll('#qualSeg button').forEach(x => {
-    x.classList.remove('active', 'active-sd');
-    if (x.dataset.q === quality) x.classList.add(quality === 'sd' ? 'active-sd' : 'active');
-  });
-  notify('Đã chuyển luồng ' + quality.toUpperCase());
-  renderGrid();
-});
-document.getElementById('modeSel').onchange = e => { mode = e.target.value; renderGrid(); };
-
-let ptzAt = 0, ptzDown = false;
-document.querySelectorAll('.ptz-pad button[data-p]').forEach(btn => {
-  const start = () => { ptzDown = true; ptzAt = Date.now(); ptzCmd('move', Number(btn.dataset.p), Number(btn.dataset.t)); };
-  const stop = () => {
-    if (!ptzDown) return;
-    ptzDown = false;
-    const wait = Math.max(0, 260 - (Date.now() - ptzAt));
-    setTimeout(() => ptzCmd('stop'), wait);
-  };
-  btn.addEventListener('pointerdown', start);
-  btn.addEventListener('pointerup', stop);
-  btn.addEventListener('pointerleave', stop);
-  btn.addEventListener('pointercancel', stop);
-});
-
-function switchMainTab(t) {
-  document.querySelectorAll('#appTabSeg button, #mobNav button').forEach(x => x.classList.toggle('active', x.dataset.tab === t));
-  document.getElementById('liveMain').style.display = t === 'live' ? 'grid' : 'none';
-  document.getElementById('fieldMain').style.display = t === 'field' ? 'flex' : 'none';
-  document.getElementById('sadpMain').style.display = t === 'sadp' ? 'flex' : 'none';
-  if (t === 'field') { loadFieldInfra(); ftCalcQuick(); }
-  if (t === 'sadp' && !sadpDevices.length) { sadpScan(); }
-}
-document.querySelectorAll('#appTabSeg button, #mobNav button').forEach(b => b.onclick = () => switchMainTab(b.dataset.tab));
-
-function applyTheme(mode) {
-  localStorage.setItem('cctv_pwa_theme', mode);
-  const dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  document.documentElement.classList.toggle('dark', dark);
-  const btn = document.getElementById('themeBtn');
-  if (btn) btn.innerHTML = `<svg class="ico"><use href="#${mode === 'auto' ? 'ic-auto' : dark ? 'ic-moon' : 'ic-sun'}"/></svg>`;
-}
-function cycleTheme() {
-  const cur = localStorage.getItem('cctv_pwa_theme') || 'auto';
-  const next = cur === 'auto' ? 'light' : cur === 'light' ? 'dark' : 'auto';
-  applyTheme(next);
-  notify('Giao diện: ' + (next === 'auto' ? 'Tự động' : next === 'light' ? 'Sáng Warm Ivory' : 'Tối Obsidian Gold'));
-}
-applyTheme(localStorage.getItem('cctv_pwa_theme') || 'auto');
-
-let sadpDevices = [];
-let sadpSelected = null;
-let sadpChecked = new Set();
-
-async function sadpScan() {
-  const btn = document.getElementById('sadpScanBtn');
-  btn.textContent = 'Đang quét...';
-  try {
-    const r = await fetch('/api/field/sadp-scan', { headers: headers() });
-    if (r.status === 401) { document.getElementById('pinModal').style.display = 'flex'; return; }
-    const d = await r.json();
-    if (!d.ok) { notify(d.error || 'Lỗi quét SADP'); return; }
-    sadpDevices = d.devices || [];
-    notify(`Tìm thấy ${sadpDevices.length} thiết bị SADP/DHIP/ONVIF`);
-    renderSadpList();
-  } catch { notify('Không kết nối được dịch vụ quét SADP'); }
-  finally { btn.innerHTML = '<svg class="ico"><use href="#ic-refresh"/></svg>Quét thiết bị LAN'; }
-}
-
-function renderSadpList() {
-  const q = (document.getElementById('sadpFilter').value || '').trim().toLowerCase();
-  const list = sadpDevices.filter(d => !q || (d.ip + d.mac + d.serial + d.model + d.brand + d.protocol).toLowerCase().includes(q));
-  const el = document.getElementById('sadpList');
-  const bBtn = document.getElementById('sadpBatchBtn');
-  bBtn.style.display = sadpChecked.size >= 2 ? 'inline-block' : 'none';
-  bBtn.textContent = `Đổi IP hàng loạt (${sadpChecked.size})`;
-  if (!list.length) {
-    el.innerHTML = '<div style="color:#94a3b8">Không tìm thấy thiết bị nào trên mạng LAN.</div>';
-    return;
-  }
-  el.innerHTML = list.map(d => {
-    const isSel = sadpSelected && sadpSelected.id === d.id;
-    const isChk = sadpChecked.has(d.id);
-    const stBadge = d.activated
-      ? '<span class="pill-ok">Active</span>'
-      : '<span class="pill-warn">Inactive</span>';
-    const subBadge = !d.same_subnet
-      ? ' <span class="pill-err">Khác lớp mạng</span>'
-      : '';
-    return `<div onclick="sadpPick('${escH(String(d.id || '').replace(/'/g,''))}')" class="lux-item ${isSel ? 'sel' : ''}" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
-      <input type="checkbox" ${isChk ? 'checked' : ''} onclick="event.stopPropagation();sadpToggleChk('${escH(String(d.id || '').replace(/'/g,''))}')" style="margin-top:3px" />
-      <div style="flex:1;min-width:0">
-        <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap">
-          <b>${escH(d.brand)} · ${escH(d.model)} <span style="color:var(--gold)">[${escH(d.protocol)}]</span></b>
-          <div>${stBadge}${subBadge}</div>
-        </div>
-        <div class="mono" style="margin-top:3px">IP: ${escH(d.ip)}:${escH(d.http_port)} (${d.dhcp ? 'DHCP' : 'Tĩnh'}) · MAC: ${escH(d.mac || '-')}</div>
-        <div style="font-size:10.5px;color:var(--muted)">SN: ${escH(d.serial || '-')} · FW: ${escH(d.firmware || '-')}</div>
-      </div>
-    </div>`;
-  }).join('');
-}
-
-function sadpToggleChk(id) {
-  if (sadpChecked.has(id)) sadpChecked.delete(id); else sadpChecked.add(id);
-  renderSadpList();
-}
-
-function sadpPick(id) {
-  const d = sadpDevices.find(x => x.id === id);
-  if (!d) return;
-  sadpSelected = d;
-  document.getElementById('sadpDetailCard').style.display = 'flex';
-  document.getElementById('sadpDetailTitle').textContent = `Cấu hình: ${d.brand} ${d.model} (${d.protocol})`;
-  document.getElementById('sadpDetailMeta').textContent = `MAC: ${d.mac || '-'} · SN: ${d.serial || '-'} · FW: ${d.firmware || '-'}`;
-  document.getElementById('sdNewIp').value = d.ip;
-  document.getElementById('sdMask').value = d.subnet_mask || '255.255.255.0';
-  document.getElementById('sdGw').value = d.gateway || (d.ip.includes('.') ? d.ip.split('.').slice(0,3).join('.') + '.1' : '');
-  document.getElementById('sdPort').value = d.http_port || 80;
-  document.getElementById('sdDhcp').checked = !!d.dhcp;
-  document.getElementById('sdResetBtn').style.display = d.protocol === 'SADP' ? 'inline-block' : 'none';
-  renderSadpList();
-}
-
-async function sadpModify() {
-  if (!sadpSelected) return;
-  const pass = document.getElementById('sdPass').value;
-  if (!pass) return notify('Nhập mật khẩu quản trị thiết bị trước');
-  notify('Đang gửi lệnh đổi IP...');
-  try {
-    const r = await fetch('/api/field/sadp-modify', {
-      method:'POST', headers:{'Content-Type':'application/json',...headers()},
-      body: JSON.stringify({
-        protocol: sadpSelected.protocol, brand: sadpSelected.brand,
-        current_ip: sadpSelected.ip, mac: sadpSelected.mac,
-        new_ip: document.getElementById('sdNewIp').value.trim(),
-        subnet_mask: document.getElementById('sdMask').value.trim(),
-        gateway: document.getElementById('sdGw').value.trim(),
-        http_port: Number(document.getElementById('sdPort').value) || 80,
-        dhcp: document.getElementById('sdDhcp').checked,
-        username: document.getElementById('sdUser').value.trim() || 'admin',
-        password: pass
-      })
-    });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Lỗi đổi IP'));
-    if (d.ok) setTimeout(sadpScan, 1800);
-  } catch { notify('Lỗi kết nối'); }
-}
-
-async function sadpActivate() {
-  if (!sadpSelected) return;
-  const np = document.getElementById('sdActPass').value.trim();
-  if (np.length < 8) return notify('Mật khẩu kích hoạt phải từ 8-16 ký tự');
-  notify('Đang kích hoạt thiết bị...');
-  try {
-    const r = await fetch('/api/field/sadp-activate', {
-      method:'POST', headers:{'Content-Type':'application/json',...headers()},
-      body: JSON.stringify({
-        protocol: sadpSelected.protocol, ip: sadpSelected.ip, mac: sadpSelected.mac,
-        http_port: sadpSelected.http_port || 80, new_password: np
-      })
-    });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Không kích hoạt được'));
-    if (d.ok) { document.getElementById('sdPass').value = np; setTimeout(sadpScan, 1500); }
-  } catch { notify('Lỗi kích hoạt'); }
-}
-
-async function sadpResetXml() {
-  if (!sadpSelected) return;
-  notify('Đang trích xuất mã Reset XML...');
-  try {
-    const r = await fetch('/api/field/sadp-reset-xml', {
-      method:'POST', headers:{'Content-Type':'application/json',...headers()},
-      body: JSON.stringify({ mac: sadpSelected.mac, ip: sadpSelected.ip, serial: sadpSelected.serial })
-    });
-    const d = await r.json();
-    if (!d.ok) return notify(d.error || 'Không lấy được XML Reset');
-    const blob = new Blob([d.xml], { type: 'application/xml' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = d.filename || 'ResetPassword.xml';
-    a.click();
-    notify('Đã tải file ' + a.download + ' về điện thoại!');
-  } catch { notify('Lỗi xuất XML Reset'); }
-}
-
-async function sadpAddToApp() {
-  if (!sadpSelected) return;
-  try {
-    const r = await fetch('/api/field/sadp-add-camera', {
-      method:'POST', headers:{'Content-Type':'application/json',...headers()},
-      body: JSON.stringify({
-        ip: sadpSelected.ip, brand: sadpSelected.brand, model: sadpSelected.model,
-        mac: sadpSelected.mac, serial: sadpSelected.serial,
-        http_port: sadpSelected.http_port, rtsp_port: sadpSelected.rtsp_port,
-        username: document.getElementById('sdUser').value.trim() || 'admin',
-        password: document.getElementById('sdPass').value
-      })
-    });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Lỗi thêm camera'));
-    if (d.ok) { loadInfo(); sadpScan(); }
-  } catch { notify('Lỗi thêm camera'); }
-}
-
-function openSadpBatch() {
-  document.getElementById('sdBatchCount').textContent = String(sadpChecked.size);
-  const first = sadpDevices.find(d => sadpChecked.has(d.id));
-  if (first && first.ip.includes('.')) {
-    const p = first.ip.split('.').slice(0,3).join('.');
-    document.getElementById('sbStartIp').value = p + '.101';
-    document.getElementById('sbGw').value = p + '.1';
-  }
-  document.getElementById('sbPass').value = document.getElementById('sdPass').value;
-  document.getElementById('sbResult').textContent = '';
-  document.getElementById('sadpBatchCard').style.display = 'flex';
-}
-
-async function sadpRunBatch() {
-  const sel = sadpDevices.filter(d => sadpChecked.has(d.id));
-  const pass = document.getElementById('sbPass').value;
-  if (!pass) return notify('Nhập mật khẩu chung trước');
-  document.getElementById('sbResult').textContent = 'Đang đổi IP cho ' + sel.length + ' thiết bị...';
-  try {
-    const r = await fetch('/api/field/sadp-batch', {
-      method:'POST', headers:{'Content-Type':'application/json',...headers()},
-      body: JSON.stringify({
-        devices: sel.map(d => ({ protocol:d.protocol, brand:d.brand, current_ip:d.ip, mac:d.mac, http_port:d.http_port||80, model:d.model })),
-        start_ip: document.getElementById('sbStartIp').value.trim(),
-        subnet_mask: document.getElementById('sbMask').value.trim(),
-        gateway: document.getElementById('sbGw').value.trim(),
-        dhcp: false,
-        username: document.getElementById('sbUser').value.trim() || 'admin',
-        password: pass
-      })
-    });
-    const d = await r.json();
-    if (!d.ok) { document.getElementById('sbResult').textContent = 'Lỗi: ' + d.error; return; }
-    document.getElementById('sbResult').textContent = (d.outcomes || []).map(o => `${o.ok ? '✓' : '✗'} ${o.old_ip} → ${o.new_ip}: ${o.message}`).join('\n');
-    setTimeout(sadpScan, 2000);
-  } catch { document.getElementById('sbResult').textContent = 'Lỗi kết nối.'; }
-}
-
-if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
-
-function escH(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-function showInfraOut(txt) {
-  const el = document.getElementById('ftInfraOut');
-  el.style.display = 'block';
-  el.textContent = txt;
-}
-async function camAddManual() {
-  const ip = document.getElementById('camAddIp').value.trim();
-  if (!ip) return notify('Nhập IP camera trước');
-  const payload = {
-    ip,
-    brand: document.getElementById('camAddBrand').value,
-    username: document.getElementById('camAddUser').value.trim() || 'admin',
-    password: document.getElementById('camAddPass').value,
-    port: Number(document.getElementById('camAddPort').value) || 554,
-    channel: Number(document.getElementById('camAddCh').value) || 1,
-  };
-  try {
-    const r = await fetch('/api/cameras/save', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify(payload) });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Lỗi lưu camera'));
-    if (d.ok) { document.getElementById('camAddIp').value = ''; loadInfo(); }
-  } catch { notify('Lỗi kết nối máy chủ'); }
-}
-
-async function loadFieldInfra() {
-  try {
-    const r = await fetch('/api/field/infra', { headers: headers() });
-    if (r.status === 401) { document.getElementById('pinModal').style.display = 'flex'; return; }
-    const d = await r.json();
-    if (!document.getElementById('ftIp').value && cameras.length) document.getElementById('ftIp').value = cameras[0].ip;
-    const nvrEl = document.getElementById('ftNvrList');
-    if (!d.nvrs || !d.nvrs.length) {
-      nvrEl.innerHTML = '<div style="color:#94a3b8">Chưa có đầu thu NVR/DVR nào được lưu trên máy chủ.</div>';
-    } else {
-      nvrEl.innerHTML = d.nvrs.map(n => `
-        <div class="lux-item" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center">
-          <div><b>${escH(n.name)}</b> <span style="color:var(--gold)">[${escH(n.brand)}]</span><div style="font-size:11px;color:var(--muted)">${escH(n.host)}:${escH(n.http_port)} · ${escH(n.channel_count)} kênh · ${escH(n.status)}</div></div>
-          <div class="frow">
-            <button class="btn" onclick="ftNvrAct('${escH(n.id)}','check')">Kiểm tra</button>
-            <button class="btn" onclick="ftNvrAct('${escH(n.id)}','sync_time')">Đồng bộ giờ</button>
-            <button class="btn" onclick="ftNvrNtp('${escH(n.id)}')">Bật NTP</button>
-            <button class="btn" onclick="ftNvrHdd('${escH(n.id)}')">HDD</button>
-            <button class="btn" onclick="ftNvrBuzzer('${escH(n.id)}')">Tắt còi</button>
-            <button class="btn" onclick="ftNvrLogs('${escH(n.id)}')">Log</button>
-            <button class="btn" onclick="ftNvrEncode('${escH(n.id)}')">Encode</button>
-            <button class="btn" onclick="ftNvrBackup('${escH(n.id)}')">Backup</button>
-            <button class="btn" onclick="ftNvrCmosCheck('${escH(n.id)}')">CMOS</button>
-            <button class="btn" onclick="ftLoadSnapshots()">Rollback</button>
-            <button class="btn" onclick="ftNvrDdns('${escH(n.id)}')">DDNS</button>
-            <button class="btn" onclick="ftNvrXvr('${escH(n.id)}')">XVR IP/Analog</button>
-            <button class="btn" style="border-color:var(--danger);color:var(--danger)" onclick="ftNvrAct('${escH(n.id)}','reboot')">Reboot</button>
-          </div>
-        </div>`).join('');
+    #[test]
+    fn unauthenticated_local_guard_rejects_cross_origin_and_rebinding() {
+        assert!(!is_local_unauthenticated_request_allowed(
+            &headers(&[
+                ("host", "127.0.0.1:8088"),
+                ("origin", "https://example.com"),
+            ]),
+            "127.0.0.1"
+        ));
+        assert!(!is_local_unauthenticated_request_allowed(
+            &headers(&[("host", "attacker.example:8088")]),
+            "127.0.0.1"
+        ));
+        assert!(is_local_unauthenticated_request_allowed(
+            &headers(&[
+                ("host", "localhost:8088"),
+                ("origin", "http://localhost:8088"),
+            ]),
+            "::1"
+        ));
     }
-    const swEl = document.getElementById('ftSwList');
-    if (!d.switches || !d.switches.length) {
-      swEl.innerHTML = '<div style="color:var(--muted)">Chưa có Switch PoE nào được lưu trên máy chủ.</div>';
-    } else {
-      swEl.innerHTML = d.switches.map(sw => {
-        const count = Math.min(Math.max(sw.total_ports || 8, 4), 48);
-        let btns = '';
-        for (let p = 1; p <= count; p++) {
-          const note = (sw.port_notes && sw.port_notes[String(p)]) || '';
-          btns += `<button class="pbtn ${note ? 'used' : ''}" onclick="ftPoeReboot('${escH(sw.id)}','${escH(String(sw.name || '').replace(/'/g,''))}',${p})"><b>P${p}</b><div style="font-size:9.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(note || 'Trống')}</div></button>`;
+
+    #[test]
+    fn config_snapshots_are_newest_first_and_capped() {
+        let dir = std::env::temp_dir().join(format!(
+            "cctv-snap-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir).unwrap();
+        for i in 0..55 {
+            save_config_snapshot(
+                &db,
+                "nvr_ntp",
+                "nvr1",
+                "192.168.1.10",
+                0,
+                json!({"ntp_host": format!("pool{i}.example")}),
+                &format!("snap {i}"),
+            );
         }
-        return `<div class="lux-item">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <div><b>${escH(sw.name)}</b> <span style="color:var(--gold);font-family:monospace">${escH(sw.ip)}</span> <span style="color:var(--muted);font-size:11px">· ${escH(sw.brand)} · ${count} cổng · ${escH(sw.poe_budget_w)}W</span></div>
-            <button class="btn" onclick="ftSwOverview('${escH(sw.id)}')">Đọc PoE/Cloud</button>
-          </div>
-          <div class="ports-grid">${btns}</div>
-        </div>`;
-      }).join('');
+        let snaps: Vec<crate::models::ConfigSnapshot> = db.get_kv("config_snapshots");
+        assert_eq!(snaps.len(), 50);
+        assert_eq!(snaps[0].summary, "snap 54");
+        assert_eq!(snaps[49].summary, "snap 5");
+        let _ = std::fs::remove_dir_all(&dir);
     }
-  } catch { notify('Không tải được danh sách hạ tầng'); }
+
+    #[test]
+    fn viewer_allowlist_covers_only_the_viewing_surface() {
+        for (method, path) in [
+            ("GET", "/api/auth/me"),
+            ("POST", "/api/auth/logout"),
+            ("GET", "/api/info"),
+            ("GET", "/api/frame.jpeg"),
+            ("POST", "/api/webrtc"),
+            ("GET", "/api/stream.mp4"),
+            ("POST", "/api/ptz"),
+        ] {
+            assert!(viewer_allowed(method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn viewer_is_denied_field_tools_and_sensitive_reads_by_default() {
+        for (method, path) in [
+            ("POST", "/api/cameras/save"),
+            ("POST", "/api/cameras/delete"),
+            ("GET", "/api/field/infra"),
+            ("POST", "/api/field/port-scan"),
+            ("POST", "/api/field/ping"),
+            ("GET", "/api/field/sadp-scan"),
+            ("POST", "/api/field/sadp-reset-xml"),
+            ("POST", "/api/field/nvr-p2p"),
+            ("POST", "/api/field/switch-poe-ports"),
+            ("POST", "/api/field/nvr-users"),
+            ("POST", "/api/field/nvr-hdd"),
+            ("POST", "/api/field/nvr-ddns"),
+            ("POST", "/api/field/nvr-encode"),
+            ("GET", "/api/field/audit-logs"),
+            ("GET", "/api/field/topology"),
+            ("GET", "/api/field/snapshots"),
+            ("POST", "/api/field/rollback"),
+            // A route added tomorrow is Admin-only until allowlisted.
+            ("POST", "/api/field/some-future-tool"),
+            ("GET", "/api/some-future-read"),
+        ] {
+            assert!(!viewer_allowed(method, path), "{method} {path}");
+        }
+    }
 }
 
-async function ftNvrNtp(nvrId) {
-  const ntp_host = prompt('Máy chủ NTP (phòng hết pin CMOS):', 'vn.pool.ntp.org');
-  if (!ntp_host) return;
-  try {
-    const r = await fetch('/api/field/nvr-ntp', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, ntp_host:ntp_host.trim(), interval_min:60}) });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Lỗi bật NTP'));
-  } catch { notify('Lỗi kết nối NTP'); }
-}
-async function ftNvrHdd(nvrId) {
-  try {
-    const r = await fetch('/api/field/nvr-hdd', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'status'}) });
-    const d = await r.json();
-    showInfraOut(d.ok ? JSON.stringify(d.hdds || d.raw, null, 2) : ('Lỗi HDD: ' + d.error));
-  } catch { notify('Lỗi đọc HDD'); }
-}
-async function ftNvrDdns(nvrId) {
-  try {
-    const r = await fetch('/api/field/nvr-ddns', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'get'}) });
-    const d = await r.json();
-    showInfraOut(d.ok ? JSON.stringify(d.ddns || d.raw, null, 2) : ('Lỗi DDNS: ' + d.error));
-  } catch { notify('Lỗi đọc DDNS'); }
-}
-async function ftNvrXvr(nvrId) {
-  try {
-    const r = await fetch('/api/field/nvr-xvr-mode', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'get'}) });
-    const d = await r.json();
-    showInfraOut(d.ok ? JSON.stringify(d.channels, null, 2) : ('Lỗi XVR Mode: ' + d.error));
-  } catch { notify('Lỗi đọc chế độ XVR'); }
-}
-async function ftSwOverview(swId) {
-  notify('Đang đọc Switch PoE (Dahua CS/TS)...');
-  try {
-    const r = await fetch('/api/field/switch-overview', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({switch_id:swId}) });
-    const d = await r.json();
-    if (!d.ok) { showInfraOut('Lỗi Switch: ' + d.error); return; }
-    const o = d.overview;
-    showInfraOut(`Switch ${o.model} (${o.firmware})\nPoE: ${o.used_power_w ?? '-'} / ${o.total_power_w ?? '-'} W\nUptime: ${Math.floor((o.uptime_sec||0)/86400)}d ${Math.floor(((o.uptime_sec||0)%86400)/3600)}h\nCloud: enable=${o.cloud_enable} state=${o.cloud_state} · NTP=${o.ntp_enable}`);
-  } catch { notify('Lỗi đọc Switch'); }
-}
-
-async function ftScanPorts() {
-  const host = document.getElementById('ftIp').value.trim();
-  const out = document.getElementById('ftNetOut');
-  out.textContent = 'Đang quét 11 cổng CCTV trên ' + host + '...';
-  try {
-    const r = await fetch('/api/field/port-scan', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({host}) });
-    const d = await r.json();
-    if (!d.ok) { out.textContent = 'Lỗi: ' + d.error; return; }
-    const open = d.report.ports.filter(p => p.open).map(p => `:${p.port} (${p.service}) - ${p.latency_ms}ms`);
-    out.textContent = `Nhận diện: ${d.report.guessed_vendor}\nCổng mở (${open.length}):\n` + (open.length ? open.join('\n') : 'Không có cổng nào mở');
-  } catch { out.textContent = 'Lỗi kết nối máy chủ.'; }
-}
-
-async function ftPing() {
-  const host = document.getElementById('ftIp').value.trim();
-  const out = document.getElementById('ftNetOut');
-  out.textContent = 'Đang đo Ping 5 gói tới ' + host + '...';
-  try {
-    const r = await fetch('/api/field/ping', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({host, count:5}) });
-    const d = await r.json();
-    if (!d.ok) { out.textContent = 'Lỗi: ' + d.error; return; }
-    const p = d.report;
-    out.textContent = `${p.method} → ${p.host}\nĐánh giá: ${p.quality}\nNhận: ${p.received}/${p.sent} (Rớt ${p.loss_percent.toFixed(0)}%) · Min/Avg/Max: ${p.min_ms}/${p.avg_ms}/${p.max_ms} ms`;
-  } catch { out.textContent = 'Lỗi đo Ping.'; }
-}
-
-async function ftNvrAct(nvrId, action) {
-  if (action === 'reboot' && !confirm('Khởi động lại đầu thu này?')) return;
-  notify('Đang gửi lệnh tới đầu thu...');
-  try {
-    const r = await fetch('/api/field/nvr-action', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action}) });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Lỗi thao tác đầu thu'));
-    if (action === 'check') loadFieldInfra();
-  } catch { notify('Lỗi kết nối đầu thu'); }
-}
-
-async function ftPoeReboot(swId, swName, portNo) {
-  if (!confirm(`Reset nguồn PoE cổng P${portNo} trên ${swName}?`)) return;
-  notify(`Đang gửi lệnh Reset PoE cổng P${portNo}...`);
-  try {
-    const r = await fetch('/api/field/poe-reboot', { method:'POST', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({switch_id:swId, port_no:portNo}) });
-    const d = await r.json();
-    notify(d.ok ? d.message : (d.error || 'Lỗi Reset PoE'));
-  } catch { notify('Lỗi gửi lệnh PoE'); }
-}
-
-function ftCalcQuick() {
-  const n = Math.max(1, Number(document.getElementById('ftCams').value) || 1);
-  const mbps = Number(document.getElementById('ftRes').value) || 3;
-  const days = Math.max(1, Number(document.getElementById('ftDays').value) || 30);
-  const tb = (((n * mbps * 450 * 24) / 1024) * days / 1024 / 0.91).toFixed(2);
-  const len = Math.max(1, Number(document.getElementById('ftLen').value) || 40);
-  const ohm = Number(document.getElementById('ftWire').value) || 0.188;
-  const w = Math.max(2, Number(document.getElementById('ftWatt').value) || 10);
-  const drop = (w / 12) * ohm * len;
-  const endV = Math.max(0, 12 - drop).toFixed(2);
-  document.getElementById('ftCalcOut').textContent =
-    `Ổ cứng (${n} cam × ${days} ngày): ~${tb} TB · Băng thông: ${(n * mbps).toFixed(1)} Mbps\n` +
-    `Nguồn 12V cuối dây ${len}m: ${endV}V (sụt -${drop.toFixed(2)}V) → ${Number(endV) >= 10.6 ? 'Đạt chuẩn ✓' : 'CẢNH BÁO SỤT ÁP (<10.6V)!'}`;
-}
-
-async function ftNvrBuzzer(nvrId) {
-  notify('Đang gửi lệnh tắt còi bíp...');
-  const r = await fetch('/api/field/nvr-buzzer', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId}) });
-  const d = await r.json();
-  showInfraOut(d.ok ? d.message : ('Lỗi tắt còi: ' + (d.message || d.error)));
-}
-async function ftNvrLogs(nvrId) {
-  const r = await fetch('/api/field/nvr-logs', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, max:15}) });
-  const d = await r.json();
-  showInfraOut(d.ok ? JSON.stringify(d.logs || d.raw, null, 2).slice(0, 1800) : ('Lỗi Log: ' + d.error));
-}
-async function ftNvrEncode(nvrId) {
-  const ch = Number(prompt('Kênh cần đọc Encode (VD: 1):', '1')) || 1;
-  const r = await fetch('/api/field/nvr-encode', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId, action:'get', channel:ch}) });
-  const d = await r.json();
-  showInfraOut(d.ok ? JSON.stringify(d.encode || d.raw, null, 2).slice(0, 1800) : ('Lỗi Encode: ' + d.error));
-}
-async function ftNvrBackup(nvrId) {
-  notify('Đang tải file sao lưu cấu hình đầu thu...');
-  const r = await fetch('/api/field/nvr-backup', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId}) });
-  const d = await r.json();
-  if (!d.ok) { showInfraOut('Lỗi Backup: ' + (d.message || d.error)); return; }
-  const bin = atob(d.data_base64 || '');
-  const arr = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  const url = URL.createObjectURL(new Blob([arr]));
-  const a = document.createElement('a'); a.href = url; a.download = d.filename || 'nvr_backup.bin'; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 500);
-  showInfraOut(`Đã tải backup ${d.filename} (${d.size_bytes} bytes)`);
-}
-async function ftNvrCmosCheck(nvrId) {
-  notify('Đang kiểm tra lệch giờ / pin CMOS...');
-  const r = await fetch('/api/field/nvr-cmos-check', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({nvr_id:nvrId}) });
-  const d = await r.json();
-  showInfraOut(d.ok ? JSON.stringify(d.results, null, 2) : ('Lỗi CMOS check: ' + (d.message || d.error)));
-}
-async function ftLoadSnapshots() {
-  const r = await fetch('/api/field/snapshots', { credentials:'same-origin', headers: headers() });
-  const d = await r.json();
-  const snaps = d.snapshots || [];
-  if (!snaps.length) { showInfraOut('Chưa có snapshot cấu hình nào để rollback.'); return; }
-  const lines = snaps.slice(0, 8).map((s, i) => `${i+1}. [${s.ts}] ${s.kind} ${s.target_host} — ${s.summary} (id=${s.id})`);
-  const pick = prompt('Snapshots gần đây (nhập ID để Rollback):\n' + lines.join('\n'), '');
-  if (pick && pick.trim()) {
-    const rb = await fetch('/api/field/rollback', { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json',...headers()}, body:JSON.stringify({id: pick.trim()}) });
-    const rd = await rb.json();
-    showInfraOut(rd.ok ? rd.message : ('Lỗi Rollback: ' + (rd.message || rd.error)));
-  } else {
-    showInfraOut(lines.join('\n'));
-  }
-}
-
-loadInfo();
-</script>
-</body>
-</html>
-"##;
+const WEB_APP_HTML: &str = include_str!("web_app.html");

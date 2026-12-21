@@ -50,7 +50,7 @@ impl SdStreamServer {
         app_data_dir: PathBuf,
         media: Arc<MediaEngine>,
     ) -> Result<u16, String> {
-        if let Some(p) = *self.port.lock().unwrap() {
+        if let Some(p) = *self.port.lock().unwrap_or_else(|e| e.into_inner()) {
             return Ok(p);
         }
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -60,7 +60,7 @@ impl SdStreamServer {
             .local_addr()
             .map_err(|e| e.to_string())?
             .port();
-        *self.port.lock().unwrap() = Some(port);
+        *self.port.lock().unwrap_or_else(|e| e.into_inner()) = Some(port);
 
         let jobs_map = self.jobs.clone();
         tokio::spawn(async move {
@@ -88,7 +88,7 @@ impl SdStreamServer {
         let port = self.ensure_started(app_data_dir, media).await?;
         let token = uuid::Uuid::new_v4().to_string().replace('-', "");
         {
-            let mut map = self.jobs.lock().unwrap();
+            let mut map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             if map.len() > 24 {
                 map.clear();
             }
@@ -528,7 +528,7 @@ async fn handle_sd_http_client(
         .map(|s| s.split('.').next().unwrap_or(s))
         .unwrap_or("");
 
-    let job = jobs.lock().unwrap().get(token).cloned();
+    let job = jobs.lock().unwrap_or_else(|e| e.into_inner()).get(token).cloned();
     let Some(job) = job else {
         let _ = stream
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

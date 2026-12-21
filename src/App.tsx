@@ -1,23 +1,58 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { api, isTauri } from "./api";
 import { TopBar } from "./components/TopBar";
 import { Sidebar } from "./components/Sidebar";
 import { HomeView } from "./components/HomeView";
-import { LiveView } from "./components/LiveView";
-import { PlaybackView } from "./components/PlaybackView";
-import { CamerasView } from "./components/CamerasView";
-import { RecordingView } from "./components/RecordingView";
-import { AiSecurityView } from "./components/AiSecurityView";
-import { AlertsView } from "./components/AlertsView";
-import { McpVpnView } from "./components/McpVpnView";
-import { EMapView } from "./components/EMapView";
-import { ReportsView } from "./components/ReportsView";
-import { PluginsView } from "./components/PluginsView";
-import { DocsView } from "./components/DocsAndHelpViews";
-import { SettingsView } from "./components/SettingsView";
-import { SpotMonitorView } from "./components/SpotMonitorView";
+
+// Code-split every non-home screen so the initial bundle only carries the
+// shell + Home; each view loads on first visit to its tab.
+const LiveView = lazy(() =>
+  import("./components/LiveView").then((m) => ({ default: m.LiveView }))
+);
+const PlaybackView = lazy(() =>
+  import("./components/PlaybackView").then((m) => ({ default: m.PlaybackView }))
+);
+const CamerasView = lazy(() =>
+  import("./components/CamerasView").then((m) => ({ default: m.CamerasView }))
+);
+const RecordingView = lazy(() =>
+  import("./components/RecordingView").then((m) => ({ default: m.RecordingView }))
+);
+const AiSecurityView = lazy(() =>
+  import("./components/AiSecurityView").then((m) => ({ default: m.AiSecurityView }))
+);
+const AlertsView = lazy(() =>
+  import("./components/AlertsView").then((m) => ({ default: m.AlertsView }))
+);
+const McpVpnView = lazy(() =>
+  import("./components/McpVpnView").then((m) => ({ default: m.McpVpnView }))
+);
+const EMapView = lazy(() =>
+  import("./components/EMapView").then((m) => ({ default: m.EMapView }))
+);
+const ReportsView = lazy(() =>
+  import("./components/ReportsView").then((m) => ({ default: m.ReportsView }))
+);
+const PluginsView = lazy(() =>
+  import("./components/PluginsView").then((m) => ({ default: m.PluginsView }))
+);
+const DocsView = lazy(() =>
+  import("./components/DocsAndHelpViews").then((m) => ({ default: m.DocsView }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({ default: m.SettingsView }))
+);
+const SpotMonitorView = lazy(() =>
+  import("./components/SpotMonitorView").then((m) => ({ default: m.SpotMonitorView }))
+);
+
+const ViewFallback = () => (
+  <div className="flex h-full items-center justify-center text-sm text-slate-500 dark:text-slate-400">
+    Đang tải màn hình…
+  </div>
+);
 import { BroadcastModal, CloseConfirmModal, RoleModal } from "./components/Modals";
 import { triggerLocalAlarm } from "./utils/localAlarm";
 import { getRoleCapabilities, normalizeRole, type UserRole } from "./utils/permissions";
@@ -38,7 +73,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "auto",
   eco_mode: false,
   global_ai_enabled: true,
-  admin_pin: "1234",
+  admin_pin: "",
+  admin_pin_set: false,
   custom_ffmpeg_path: "",
   custom_go2rtc_path: "",
   osd_show_name: true,
@@ -68,7 +104,11 @@ export default function App() {
     typeof window !== "undefined" &&
     new URLSearchParams(window.location.search).get("spot") === "1"
   ) {
-    return <SpotMonitorView />;
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <SpotMonitorView />
+      </Suspense>
+    );
   }
 
   const [activeTab, setActiveTab] = useState<TabId>("home");
@@ -360,7 +400,11 @@ export default function App() {
               const started = await api.saveAndApplyWebappConfig({ ...cfg, enabled: true });
               const u = started.urls[0] || `http://127.0.0.1:${started.port}`;
               await api.openUrlInBrowser(u);
-              notify(`Đã bật và mở Web App tại ${u}`);
+              notify(
+                started.lan_access
+                  ? `Đã bật và mở Web App tại ${u}`
+                  : `Đã mở Web App chỉ trên máy này tại ${u}. Đặt mã PIN để mở truy cập LAN.`
+              );
             } else {
               const u = st.urls[0] || `http://127.0.0.1:${st.port}`;
               await api.openUrlInBrowser(u);
@@ -398,6 +442,7 @@ export default function App() {
         />
 
         <main className="flex-1 min-w-0 min-h-0 overflow-hidden">
+          <Suspense fallback={<ViewFallback />}>
           {activeTab === "home" && roleCaps.allowedTabs.includes("home") && (
             <HomeView
               stats={stats}
@@ -531,6 +576,7 @@ export default function App() {
               onNotify={notify}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

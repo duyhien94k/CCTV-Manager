@@ -5,8 +5,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!-- usesCleartextTraffic stays true on purpose: the app talks HTTP to
+         the desktop Web App and cameras on the user's LAN (arbitrary
+         private IPs cannot be enumerated in a network security config).
+         Access is gated by the Web App PIN; see README security notes. -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="CCTV Manager"

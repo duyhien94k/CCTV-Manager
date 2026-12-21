@@ -71,13 +71,13 @@ pub fn discover_onvif_devices(
     }
 
     // 1. ONVIF WS-Discovery (UDP 3702)
-    let onvif_mcast: SocketAddr = "239.255.255.250:3702".parse().unwrap();
+    let onvif_mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 3702));
     // 2. Hikvision SADP Probe (UDP 37020)
     let sadp_uuid = uuid::Uuid::new_v4();
     let sadp_msg = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><Probe><Uuid>{sadp_uuid}</Uuid><Types>inquiry</Types></Probe>"#
     );
-    let sadp_mcast: SocketAddr = "239.255.255.250:37020".parse().unwrap();
+    let sadp_mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 37020));
     // 3. Dahua / IMOU DHIP JSON Discovery (UDP 37810)
     let dhip_json = br#"{"method":"DHDiscover.search","params":{"mac":"","uni":1}}"#;
     let mut dhip_pkt = Vec::with_capacity(32 + dhip_json.len());
@@ -89,7 +89,7 @@ pub fn discover_onvif_devices(
     dhip_pkt.extend_from_slice(&len_le);
     dhip_pkt.extend_from_slice(&[0u8; 4]);
     dhip_pkt.extend_from_slice(dhip_json);
-    let dhip_mcast: SocketAddr = "239.255.255.250:37810".parse().unwrap();
+    let dhip_mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 37810));
 
     for sock in &sockets {
         let _ = sock.send_to(probe_msg.as_bytes(), onvif_mcast);

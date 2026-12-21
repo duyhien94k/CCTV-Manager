@@ -1072,6 +1072,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_frame_rejects_malformed_network_data() {
+        assert!(parse_frame(&[]).is_err());
+        assert!(parse_frame(&[0x74, 0xE0, 0x01]).is_err());
+        assert!(parse_frame(&[0x00; 32]).is_err());
+        // Valid header but truncated body must error, not panic.
+        let mut truncated = vec![0x74, 0xE0, 0x01, 0x80];
+        truncated.extend_from_slice(&[0u8; 10]);
+        assert!(parse_frame(&truncated).is_err());
+    }
+
+    #[test]
     fn build_and_parse_frame_header() {
         let body = encode_property_get(&[PROP_MODEL]);
         let frame = build_frame(REF_PROPERTY_GET, &body, 1, false);

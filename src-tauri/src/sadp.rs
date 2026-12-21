@@ -208,27 +208,27 @@ pub fn sadp_discover_devices(
     let sadp_probe = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><Probe><Uuid>{sadp_uuid}</Uuid><Types>inquiry</Types></Probe>"#
     );
-    let sadp_mcast: SocketAddr = "239.255.255.250:37020".parse().unwrap();
+    let sadp_mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 37020));
 
     // 2. Dahua / KBVision / IMOU DHIP Discovery (UDP 37810)
     let dhip_pkt = build_dhip_packet(br#"{"method":"DHDiscover.search","params":{"mac":"","uni":1}}"#);
-    let dhip_mcast: SocketAddr = "239.255.255.250:37810".parse().unwrap();
+    let dhip_mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 37810));
 
     // 3. ONVIF WS-Discovery (UDP 3702)
     let onvif_uuid = uuid::Uuid::new_v4();
     let onvif_probe = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?><e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope" xmlns:w="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:d="http://schemas.xmlsoap.org/ws/2005/04/discovery" xmlns:dn="http://www.onvif.org/ver10/network/wsdl"><e:Header><w:MessageID>uuid:{onvif_uuid}</w:MessageID><w:To e:mustUnderstand="true">urn:schemas-xmlsoap-org:ws:2005:04:discovery</w:To><w:Action a:mustUnderstand="true" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing">http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe</w:Action></e:Header><e:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></e:Body></e:Envelope>"#
     );
-    let onvif_mcast: SocketAddr = "239.255.255.250:3702".parse().unwrap();
-    let sadp_bcast: SocketAddr = "255.255.255.255:37020".parse().unwrap();
-    let dhip_bcast: SocketAddr = "255.255.255.255:37810".parse().unwrap();
+    let onvif_mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 3702));
+    let sadp_bcast: SocketAddr = SocketAddr::from(([255, 255, 255, 255], 37020));
+    let dhip_bcast: SocketAddr = SocketAddr::from(([255, 255, 255, 255], 37810));
 
     // 4. XMEye / iCSee / Xiongmai DVRIP UDP Discovery (UDP 34569, msg_id=1530)
     let mut xmeye_pkt = vec![0u8; 20];
     xmeye_pkt[0] = 0xFF; // head flag
     xmeye_pkt[14] = 0xFA; // 1530 LE low byte
     xmeye_pkt[15] = 0x05; // 1530 LE high byte
-    let xmeye_bcast: SocketAddr = "255.255.255.255:34569".parse().unwrap();
+    let xmeye_bcast: SocketAddr = SocketAddr::from(([255, 255, 255, 255], 34569));
 
     for _round in 0..2 {
         for sock in &sockets {
@@ -544,7 +544,7 @@ fn send_sadp_udp_exchange(
     expect_mac: &str,
 ) -> Result<String, String> {
     let (bind_addrs, _) = build_bind_addrs(bind_ip);
-    let mcast: SocketAddr = "239.255.255.250:37020".parse().unwrap();
+    let mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 37020));
     let mut sockets = Vec::new();
     for a in &bind_addrs {
         if let Ok(s) = UdpSocket::bind(a) {
@@ -709,8 +709,8 @@ pub async fn sadp_modify_network(req: SadpModifyNetworkRequest) -> Result<String
         let bind_c = req.bind_ip.clone();
         let dhip_res = tokio::task::spawn_blocking(move || {
             let (addrs, _) = build_bind_addrs(bind_c.as_deref());
-            let mcast: SocketAddr = "239.255.255.250:37810".parse().unwrap();
-            let bcast: SocketAddr = "255.255.255.255:37810".parse().unwrap();
+            let mcast: SocketAddr = SocketAddr::from(([239, 255, 255, 250], 37810));
+            let bcast: SocketAddr = SocketAddr::from(([255, 255, 255, 255], 37810));
             let mut socks = Vec::new();
             let mut sent_any = false;
             for a in addrs {
@@ -1077,4 +1077,46 @@ fn xml_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_tag_plain_and_namespaced() {
+        let xml = "<ProbeMatch><IPv4Address>192.168.1.64</IPv4Address><MAC>aa-bb</MAC></ProbeMatch>";
+        assert_eq!(extract_tag(xml, "IPv4Address").as_deref(), Some("192.168.1.64"));
+        assert_eq!(extract_tag(xml, "MAC").as_deref(), Some("aa-bb"));
+        let ns = "<d:ProbeMatch><d:XAddrs>http://192.168.1.64/onvif</d:XAddrs></d:ProbeMatch>";
+        assert_eq!(
+            extract_tag(ns, "XAddrs").as_deref(),
+            Some("http://192.168.1.64/onvif")
+        );
+        assert_eq!(extract_tag(xml, "Missing"), None);
+        assert_eq!(extract_tag("<A>  </A>", "A"), None);
+    }
+
+    #[test]
+    fn same_slash24_detection() {
+        let locals = vec!["192.168.1.10".to_string()];
+        assert!(is_same_slash24("192.168.1.64", &locals));
+        assert!(!is_same_slash24("192.168.2.64", &locals));
+        assert!(is_same_slash24("192.168.2.64", &[]));
+        assert!(is_same_slash24("not-an-ip", &locals));
+    }
+
+    #[test]
+    fn dhip_packet_header_and_length() {
+        let pkt = build_dhip_packet(b"{\"method\":\"x\"}");
+        assert_eq!(&pkt[0..8], &[0x20, 0, 0, 0, b'D', b'H', b'I', b'P']);
+        let len = u32::from_le_bytes(pkt[16..20].try_into().unwrap());
+        assert_eq!(len as usize, 14);
+        assert_eq!(&pkt[32..], b"{\"method\":\"x\"}");
+    }
+
+    #[test]
+    fn xml_escape_covers_specials() {
+        assert_eq!(xml_escape("a<b>&\"'"), "a&lt;b&gt;&amp;&quot;&apos;");
+    }
 }

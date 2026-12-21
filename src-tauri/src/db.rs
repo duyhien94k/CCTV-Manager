@@ -1,4 +1,5 @@
 use crate::models::*;
+use crate::secrets::SecretBox;
 use rusqlite::{params, Connection};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -6,6 +7,7 @@ use std::sync::Mutex;
 pub struct Database {
     pub conn: Mutex<Connection>,
     pub db_path: PathBuf,
+    secret_box: SecretBox,
 }
 
 impl Database {
@@ -131,36 +133,46 @@ impl Database {
         let _ = conn.execute("ALTER TABLE cameras ADD COLUMN control_protocol TEXT NOT NULL DEFAULT 'auto'", []);
         let _ = conn.execute("ALTER TABLE events ADD COLUMN ai_feedback TEXT NOT NULL DEFAULT 'unverified'", []);
 
+        // Encrypt legacy plaintext secrets in place (camera/NVR
+        // passwords, RTSP URLs that may embed credentials, kv config).
+        let secret_box = SecretBox::load(app_data_dir);
+        migrate_plaintext_secrets(&conn, &secret_box);
+
         Ok(Self {
             conn: Mutex::new(conn),
             db_path,
+            secret_box,
         })
     }
 
     pub fn get_kv<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> T {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let res: Result<String, _> =
             conn.query_row("SELECT value FROM kv_config WHERE key = ?1", params![key], |r| r.get(0));
         match res {
-            Ok(json) => serde_json::from_str(&json).unwrap_or_default(),
+            Ok(stored) => {
+                let json = self.secret_box.decrypt(&stored);
+                serde_json::from_str(&json).unwrap_or_default()
+            }
             Err(_) => T::default(),
         }
     }
 
     pub fn set_kv<T: serde::Serialize>(&self, key: &str, val: &T) -> Result<(), String> {
         let json = serde_json::to_string(val).map_err(|e| e.to_string())?;
-        let conn = self.conn.lock().unwrap();
+        let stored = self.secret_box.encrypt(&json);
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO kv_config (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![key, json],
+            params![key, stored],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn list_cameras(&self) -> Result<Vec<Camera>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, brand, model, ip, port, onvif_port, username, password,
@@ -205,13 +217,17 @@ impl Database {
 
         let mut list = Vec::new();
         for row in rows {
-            list.push(row.map_err(|e| e.to_string())?);
+            let mut cam = row.map_err(|e| e.to_string())?;
+            cam.password = self.secret_box.decrypt(&cam.password);
+            cam.main_rtsp = self.secret_box.decrypt(&cam.main_rtsp);
+            cam.sub_rtsp = self.secret_box.decrypt(&cam.sub_rtsp);
+            list.push(cam);
         }
         Ok(list)
     }
 
     pub fn upsert_camera(&self, cam: &Camera) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO cameras (
                 id, name, brand, model, ip, port, onvif_port, username, password,
@@ -238,9 +254,9 @@ impl Database {
                 cam.port,
                 cam.onvif_port,
                 cam.username,
-                cam.password,
-                cam.main_rtsp,
-                cam.sub_rtsp,
+                self.secret_box.encrypt(&cam.password),
+                self.secret_box.encrypt(&cam.main_rtsp),
+                self.secret_box.encrypt(&cam.sub_rtsp),
                 if cam.use_tcp { 1 } else { 0 },
                 cam.stream_profile,
                 cam.group_name,
@@ -263,14 +279,14 @@ impl Database {
     }
 
     pub fn delete_camera(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM cameras WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn update_camera_status(&self, id: &str, status: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE cameras SET status = ?1 WHERE id = ?2",
             params![status, id],
@@ -280,7 +296,7 @@ impl Database {
     }
 
     pub fn list_nvrs(&self) -> Result<Vec<NvrDevice>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, brand, host, http_port, rtsp_port, server_port,
@@ -309,13 +325,15 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let mut list = Vec::new();
         for row in rows {
-            list.push(row.map_err(|e| e.to_string())?);
+            let mut nvr = row.map_err(|e| e.to_string())?;
+            nvr.password = self.secret_box.decrypt(&nvr.password);
+            list.push(nvr);
         }
         Ok(list)
     }
 
     pub fn upsert_nvr(&self, nvr: &NvrDevice) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT INTO nvrs (
                 id, name, brand, host, http_port, rtsp_port, server_port,
@@ -336,7 +354,7 @@ impl Database {
                 nvr.rtsp_port,
                 nvr.server_port,
                 nvr.username,
-                nvr.password,
+                self.secret_box.encrypt(&nvr.password),
                 nvr.channel_count,
                 if nvr.use_tcp { 1 } else { 0 },
                 nvr.status,
@@ -348,7 +366,7 @@ impl Database {
     }
 
     pub fn delete_nvr(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM nvrs WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM cameras WHERE nvr_id = ?1", params![id])
@@ -357,7 +375,7 @@ impl Database {
     }
 
     pub fn insert_recording(&self, seg: &RecordingSegment) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR REPLACE INTO recordings
              (id, camera_id, camera_name, file_path, start_time, end_time, duration_sec, size_bytes, rec_type, locked)
@@ -385,7 +403,7 @@ impl Database {
         camera_id: Option<&str>,
         rec_type: Option<&str>,
     ) -> Result<Vec<RecordingSegment>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut sql = String::from(
             "SELECT id, camera_id, camera_name, file_path, start_time, end_time, duration_sec, size_bytes, rec_type, locked
              FROM recordings WHERE 1=1",
@@ -435,7 +453,7 @@ impl Database {
     }
 
     pub fn toggle_recording_lock(&self, id: &str, locked: bool) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE recordings SET locked = ?1 WHERE id = ?2",
             params![if locked { 1 } else { 0 }, id],
@@ -445,7 +463,7 @@ impl Database {
     }
 
     pub fn insert_event(&self, ev: &SecurityEvent) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let feedback = if ev.ai_feedback.trim().is_empty() {
             "unverified"
         } else {
@@ -488,7 +506,7 @@ impl Database {
     }
 
     pub fn set_event_feedback(&self, id: &str, feedback: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE events SET ai_feedback = ?1, acknowledged = 1 WHERE id = ?2",
             params![feedback, id],
@@ -498,7 +516,7 @@ impl Database {
     }
 
     pub fn list_events(&self, query: Option<&str>, date_prefix: Option<&str>, camera_id: Option<&str>, event_type: Option<&str>) -> Result<Vec<SecurityEvent>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
             .prepare(
                 "SELECT id, camera_id, camera_name, event_type, severity, confidence,
@@ -553,7 +571,7 @@ impl Database {
     }
 
     pub fn list_emaps(&self) -> Result<Vec<EMapFloor>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
             .prepare("SELECT id, name, image_data, pins_json FROM emaps")
             .map_err(|e| e.to_string())?;
@@ -577,7 +595,7 @@ impl Database {
     }
 
     pub fn upsert_emap(&self, floor: &EMapFloor) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let pins_json = serde_json::to_string(&floor.pins).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO emaps (id, name, image_data, pins_json) VALUES (?1,?2,?3,?4)
@@ -589,14 +607,14 @@ impl Database {
     }
 
     pub fn delete_emap(&self, id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute("DELETE FROM emaps WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }
 
     pub fn list_parking_sessions(&self) -> Result<Vec<ParkingSession>, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn
             .prepare(
                 "SELECT id, plate, vehicle_type, entry_time, exit_time, entry_cam, exit_cam, fee_vnd, status
@@ -626,7 +644,7 @@ impl Database {
     }
 
     pub fn upsert_parking_session(&self, s: &ParkingSession) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "INSERT OR REPLACE INTO parking_sessions
              (id, plate, vehicle_type, entry_time, exit_time, entry_cam, exit_cam, fee_vnd, status)
@@ -648,7 +666,7 @@ impl Database {
     }
 
     pub fn integrity_check(&self) -> Result<String, String> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let res: String = conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .map_err(|e| e.to_string())?;
@@ -660,5 +678,187 @@ impl Database {
         if let Ok(conn) = self.conn.lock() {
             let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
         }
+    }
+}
+
+/// Encrypt any legacy plaintext secret fields in place. Idempotent:
+/// values already carrying the `enc:v1:` prefix are left untouched.
+fn migrate_plaintext_secrets(conn: &Connection, secret_box: &SecretBox) {
+    let encrypt_rows = |sql: &str, update: &str, cols: usize| {
+        let Ok(mut stmt) = conn.prepare(sql) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            let mut vals = Vec::with_capacity(cols + 1);
+            for i in 0..=cols {
+                vals.push(r.get::<_, String>(i)?);
+            }
+            Ok(vals)
+        }) else {
+            return;
+        };
+        let collected: Vec<Vec<String>> = rows.flatten().collect();
+        drop(stmt);
+        for vals in collected {
+            if vals[1..]
+                .iter()
+                .all(|v| v.is_empty() || SecretBox::is_encrypted(v))
+            {
+                continue;
+            }
+            let encrypted: Vec<String> = vals[1..].iter().map(|v| secret_box.encrypt(v)).collect();
+            let mut params: Vec<&dyn rusqlite::ToSql> =
+                encrypted.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+            params.push(&vals[0]);
+            let _ = conn.execute(update, params.as_slice());
+        }
+    };
+
+    encrypt_rows(
+        "SELECT id, password, main_rtsp, sub_rtsp FROM cameras",
+        "UPDATE cameras SET password = ?1, main_rtsp = ?2, sub_rtsp = ?3 WHERE id = ?4",
+        3,
+    );
+    encrypt_rows(
+        "SELECT id, password FROM nvrs",
+        "UPDATE nvrs SET password = ?1 WHERE id = ?2",
+        1,
+    );
+    encrypt_rows(
+        "SELECT key, value FROM kv_config",
+        "UPDATE kv_config SET value = ?1 WHERE key = ?2",
+        1,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "cctv-db-test-{tag}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn camera_password_and_rtsp_are_encrypted_at_rest() {
+        let dir = temp_dir("enc");
+        let db = Database::open(&dir).unwrap();
+        let cam = Camera {
+            id: "cam1".into(),
+            name: "Gate".into(),
+            brand: "Hikvision".into(),
+            model: "DS-2CD".into(),
+            ip: "192.168.1.10".into(),
+            port: 80,
+            onvif_port: 80,
+            username: "admin".into(),
+            password: "s3cret-p@ss".into(),
+            main_rtsp: "rtsp://admin:s3cret-p@ss@192.168.1.10/main".into(),
+            sub_rtsp: "rtsp://admin:s3cret-p@ss@192.168.1.10/sub".into(),
+            use_tcp: true,
+            stream_profile: "sub".into(),
+            group_name: "Mặc định".into(),
+            nvr_id: None,
+            channel: 1,
+            recording_mode: "off".into(),
+            ai_enabled: false,
+            status: "unknown".into(),
+            serial: String::new(),
+            mac: String::new(),
+            role: "normal".into(),
+            ptz_supported: true,
+            onvif_pullpoint: false,
+            control_protocol: "auto".into(),
+            created_at: "2026-12-21".into(),
+        };
+        db.upsert_camera(&cam).unwrap();
+
+        // Raw rows must not contain the plaintext password.
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let (pw, main): (String, String) = conn
+                .query_row(
+                    "SELECT password, main_rtsp FROM cameras WHERE id = 'cam1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!(SecretBox::is_encrypted(&pw));
+            assert!(SecretBox::is_encrypted(&main));
+            assert!(!pw.contains("s3cret"));
+            assert!(!main.contains("s3cret"));
+        }
+
+        let listed = db.list_cameras().unwrap();
+        assert_eq!(listed[0].password, "s3cret-p@ss");
+        assert_eq!(
+            listed[0].main_rtsp,
+            "rtsp://admin:s3cret-p@ss@192.168.1.10/main"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_plaintext_rows_migrate_on_open() {
+        let dir = temp_dir("legacy");
+        {
+            let db = Database::open(&dir).unwrap();
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO cameras (id, name, brand, model, ip, port, onvif_port, username, password, main_rtsp, sub_rtsp, created_at)
+                 VALUES ('old1','Old','Dahua','IPC','192.168.1.20',80,80,'admin','plain-pw','rtsp://admin:plain-pw@192.168.1.20/main','', '2026-01-01')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO kv_config (key, value) VALUES ('webapp_config', '{\"pin\":\"1357\"}')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Database::open(&dir).unwrap();
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let pw: String = conn
+                .query_row("SELECT password FROM cameras WHERE id = 'old1'", [], |r| r.get(0))
+                .unwrap();
+            assert!(SecretBox::is_encrypted(&pw));
+            let kv: String = conn
+                .query_row("SELECT value FROM kv_config WHERE key = 'webapp_config'", [], |r| r.get(0))
+                .unwrap();
+            assert!(SecretBox::is_encrypted(&kv));
+            assert!(!kv.contains("1357"));
+        }
+        let cams = db.list_cameras().unwrap();
+        assert_eq!(cams[0].password, "plain-pw");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kv_values_are_encrypted_at_rest() {
+        let dir = temp_dir("kv");
+        let db = Database::open(&dir).unwrap();
+        db.set_kv("telegram", &serde_json::json!({"token": "bot-secret"}))
+            .unwrap();
+        {
+            let conn = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let raw: String = conn
+                .query_row(
+                    "SELECT value FROM kv_config WHERE key = 'telegram'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(SecretBox::is_encrypted(&raw));
+            assert!(!raw.contains("bot-secret"));
+        }
+        let back: serde_json::Value = db.get_kv("telegram");
+        assert_eq!(back["token"], "bot-secret");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

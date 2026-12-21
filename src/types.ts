@@ -573,6 +573,7 @@ export interface UserAccount {
   username: string;
   role: "admin" | "supervisor" | "operator" | string;
   pin: string;
+  pin_set?: boolean;
 }
 
 export interface AppSettings {
@@ -580,6 +581,7 @@ export interface AppSettings {
   eco_mode: boolean;
   global_ai_enabled: boolean;
   admin_pin: string;
+  admin_pin_set?: boolean;
   custom_ffmpeg_path: string;
   custom_go2rtc_path: string;
   osd_show_name: boolean;
@@ -666,11 +668,18 @@ export interface WebAppConfig {
   enabled: boolean;
   port: number;
   pin: string;
+  viewer_pin?: string;
   allow_ptz: boolean;
+  pin_set?: boolean;
+  viewer_pin_set?: boolean;
+  clear_pin?: boolean;
+  clear_viewer_pin?: boolean;
 }
 
 export interface WebAppStatus {
   running: boolean;
   port: number;
   urls: string[];
+  lan_access?: boolean;
+  auth_required?: boolean;
 }

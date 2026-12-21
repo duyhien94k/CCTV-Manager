@@ -431,6 +431,9 @@ export const api = {
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
   saveAppSettings: (settings: AppSettings) =>
     invoke<void>("save_app_settings", { settings }),
+  verifyAdminPin: (pin: string) => invoke<boolean>("verify_admin_pin", { pin }),
+  verifyUserPin: (username: string, pin: string) =>
+    invoke<boolean>("verify_user_pin", { username, pin }),
   hideToTray: () => invoke<void>("hide_to_tray"),
   exitAppNow: () => invoke<void>("exit_app_now"),
   getEditionProfile: () => invoke<EditionProfile>("get_edition_profile"),

@@ -260,6 +260,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="password"
               value={form.admin_pin}
               onChange={(e) => setForm({ ...form, admin_pin: e.target.value })}
+              placeholder={form.admin_pin_set ? "Đã đặt PIN — để trống để giữ nguyên" : "Chưa đặt PIN Admin"}
               className="input-base"
             />
           </div>
@@ -387,24 +388,29 @@ export const RoleModal: React.FC<RoleModalProps> = ({
   const [staffPin, setStaffPin] = useState("");
 
   const allAccounts = [
-    { username: "admin", role: "admin" as const, pin: settings.admin_pin || "1234" },
-    { username: "manager", role: "manager" as const, pin: "" },
-    { username: "operator", role: "operator" as const, pin: "" },
+    { username: "admin", role: "admin" as const, pinSet: !!settings.admin_pin_set },
+    { username: "manager", role: "manager" as const, pinSet: false },
+    { username: "operator", role: "operator" as const, pinSet: false },
     ...(settings.users || []).map((u) => ({
       username: u.username,
       role: (u.role === "supervisor" ? "manager" : u.role) as "operator" | "manager" | "admin",
-      pin: u.pin || "",
+      pinSet: !!u.pin_set,
     })),
   ];
 
-  const handleQuickRole = (role: "operator" | "manager" | "admin") => {
+  const handleQuickRole = async (role: "operator" | "manager" | "admin") => {
     if (editionLocked) {
       onNotify("Phiên bản này đã được khóa cứng quyền hạn bởi Administrator.");
       return;
     }
     if (role === "admin" && activeRole !== "admin") {
-      if (switchPin !== (settings.admin_pin || "1234")) {
-        onNotify("Nhập đúng mã PIN Admin (mặc định: 1234) vào ô PIN rồi bấm lại Administrator");
+      if (!settings.admin_pin_set) {
+        onNotify("Chưa đặt mã PIN Admin. Hãy đặt PIN ở mục Mã PIN Admin bên dưới trước.");
+        return;
+      }
+      const ok = await api.verifyAdminPin(switchPin).catch(() => false);
+      if (!ok) {
+        onNotify("Nhập đúng mã PIN Admin vào ô PIN rồi bấm lại Administrator");
         return;
       }
     }
@@ -419,7 +425,7 @@ export const RoleModal: React.FC<RoleModalProps> = ({
     onClose();
   };
 
-  const handleSwitchAccount = () => {
+  const handleSwitchAccount = async () => {
     if (editionLocked) {
       onNotify("Phiên bản này đã được khóa cứng quyền hạn bởi Administrator.");
       return;
@@ -427,17 +433,25 @@ export const RoleModal: React.FC<RoleModalProps> = ({
     const acc = allAccounts.find((a) => a.username === targetAccount);
     if (!acc) return;
     if (acc.role === "admin") {
-      if (switchPin !== acc.pin) {
-        onNotify("Mã PIN Admin không đúng (mặc định: 1234)");
+      if (!settings.admin_pin_set) {
+        onNotify("Chưa đặt mã PIN Admin. Hãy đặt PIN ở mục Mã PIN Admin bên dưới trước.");
+        return;
+      }
+      const ok = await api.verifyAdminPin(switchPin).catch(() => false);
+      if (!ok) {
+        onNotify("Mã PIN Admin không đúng");
         return;
       }
       onChangeRole("admin", acc.username);
       onNotify(`Đã chuyển sang tài khoản Administrator (${acc.username})`);
       onClose();
     } else {
-      if (acc.pin && switchPin !== acc.pin) {
-        onNotify("Mã PIN tài khoản nhân viên không đúng");
-        return;
+      if (acc.pinSet) {
+        const ok = await api.verifyUserPin(acc.username, switchPin).catch(() => false);
+        if (!ok) {
+          onNotify("Mã PIN tài khoản nhân viên không đúng");
+          return;
+        }
       }
       onChangeRole(acc.role, acc.username);
       onNotify(`Đã chuyển sang tài khoản ${acc.username} (${acc.role.toUpperCase()})`);
@@ -457,6 +471,10 @@ export const RoleModal: React.FC<RoleModalProps> = ({
   const handleSaveAdminPin = async () => {
     if (newAdminPin.trim().length < 4) {
       onNotify("Mã PIN Admin cần tối thiểu 4 ký tự");
+      return;
+    }
+    if (newAdminPin.trim() === "1234") {
+      onNotify("Không dùng mã mặc định 1234, hãy chọn PIN khác");
       return;
     }
     await onSaveSettings({ ...settings, admin_pin: newAdminPin.trim() });
@@ -560,7 +578,7 @@ export const RoleModal: React.FC<RoleModalProps> = ({
               type="password"
               value={switchPin}
               onChange={(e) => setSwitchPin(e.target.value)}
-              placeholder="PIN Admin (mặc định: 1234)"
+              placeholder="Nhập PIN Admin"
               disabled={editionLocked}
               className="input-base w-44"
             />
@@ -606,7 +624,7 @@ export const RoleModal: React.FC<RoleModalProps> = ({
             type="password"
             value={newAdminPin}
             onChange={(e) => setNewAdminPin(e.target.value)}
-            placeholder="Nhập PIN mới (mặc định hiện tại: 1234)"
+            placeholder={settings.admin_pin_set ? "Nhập PIN Admin mới" : "Đặt mã PIN Admin lần đầu"}
             className="input-base"
           />
         </div>

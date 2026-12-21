@@ -39,21 +39,21 @@ impl MediaEngine {
     }
 
     pub fn set_custom_paths(&self, ffmpeg: String, go2rtc: String) {
-        *self.custom_ffmpeg.lock().unwrap() = ffmpeg;
-        *self.custom_go2rtc.lock().unwrap() = go2rtc;
+        *self.custom_ffmpeg.lock().unwrap_or_else(|e| e.into_inner()) = ffmpeg;
+        *self.custom_go2rtc.lock().unwrap_or_else(|e| e.into_inner()) = go2rtc;
     }
 
     pub fn resolve_binary(&self, name: &str) -> Option<PathBuf> {
         let plat_name = platform::bin_name(name);
         // 1. Custom path
         if name.starts_with("ffmpeg") {
-            let custom = self.custom_ffmpeg.lock().unwrap().clone();
+            let custom = self.custom_ffmpeg.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !custom.is_empty() && Path::new(&custom).exists() {
                 return Some(PathBuf::from(custom));
             }
         }
         if name.starts_with("go2rtc") {
-            let custom = self.custom_go2rtc.lock().unwrap().clone();
+            let custom = self.custom_go2rtc.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if !custom.is_empty() && Path::new(&custom).exists() {
                 return Some(PathBuf::from(custom));
             }
@@ -110,7 +110,7 @@ impl MediaEngine {
 
     pub fn detect_gpu_encoders(&self) -> Vec<String> {
         {
-            let guard = self.cached_gpu_encoders.lock().unwrap();
+            let guard = self.cached_gpu_encoders.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref cached) = *guard {
                 return cached.clone();
             }
@@ -137,12 +137,12 @@ impl MediaEngine {
                 }
             }
         }
-        *self.cached_gpu_encoders.lock().unwrap() = Some(found.clone());
+        *self.cached_gpu_encoders.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
         found
     }
 
     pub fn invalidate_gpu_cache(&self) {
-        *self.cached_gpu_encoders.lock().unwrap() = None;
+        *self.cached_gpu_encoders.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn binary_status(&self) -> BinaryStatus {
@@ -218,7 +218,7 @@ impl MediaEngine {
     }
 
     pub fn is_go2rtc_running(&self) -> bool {
-        let mut guard = self.go2rtc_proc.lock().unwrap();
+        let mut guard = self.go2rtc_proc.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = guard.as_mut() {
             match child.try_wait() {
                 Ok(None) => return true,
@@ -266,7 +266,7 @@ impl MediaEngine {
             .spawn()
             .map_err(|e| format!("Khởi động go2rtc thất bại: {e}"))?;
 
-        *self.go2rtc_proc.lock().unwrap() = Some(child);
+        *self.go2rtc_proc.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         Ok(self.go2rtc_port)
     }
 
@@ -495,7 +495,7 @@ impl MediaEngine {
     }
 
     pub fn start_recording(&self, cam: &Camera, cfg: &StorageConfig) -> Result<String, String> {
-        let mut map = self.recorders.lock().unwrap();
+        let mut map = self.recorders.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = map.get_mut(&cam.id) {
             if let Ok(None) = existing.try_wait() {
                 return Ok("Đang ghi hình".to_string());
@@ -553,7 +553,7 @@ impl MediaEngine {
     }
 
     pub fn stop_recording(&self, cam_id: &str) {
-        let mut map = self.recorders.lock().unwrap();
+        let mut map = self.recorders.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut child) = map.remove(cam_id) {
             let _ = child.kill();
             let _ = child.wait();
@@ -561,7 +561,7 @@ impl MediaEngine {
     }
 
     pub fn is_camera_recording(&self, cam_id: &str) -> bool {
-        let mut map = self.recorders.lock().unwrap();
+        let mut map = self.recorders.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = map.get_mut(cam_id) {
             if let Ok(None) = child.try_wait() {
                 return true;
@@ -578,7 +578,7 @@ impl MediaEngine {
             return Ok(());
         }
         let ring_key = format!("_ring_{}", cam.id);
-        let mut map = self.recorders.lock().unwrap();
+        let mut map = self.recorders.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = map.get_mut(&ring_key) {
             if let Ok(None) = existing.try_wait() {
                 return Ok(());
@@ -661,7 +661,7 @@ impl MediaEngine {
     }
 
     pub fn active_recording_count(&self) -> usize {
-        let mut map = self.recorders.lock().unwrap();
+        let mut map = self.recorders.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|_, c| matches!(c.try_wait(), Ok(None)));
         map.len()
     }
@@ -886,7 +886,7 @@ impl MediaEngine {
             .map_err(|e| format!("Không thể khởi chạy trình phát Native GPU (mpv): {e}"))?;
         let pid = child.id();
 
-        let mut players = self.mpv_players.lock().unwrap();
+        let mut players = self.mpv_players.lock().unwrap_or_else(|e| e.into_inner());
         // Prune already-exited native windows
         players.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
         players.push(child);
@@ -894,7 +894,7 @@ impl MediaEngine {
     }
 
     pub fn close_all_native_mpv(&self) -> usize {
-        let mut players = self.mpv_players.lock().unwrap();
+        let mut players = self.mpv_players.lock().unwrap_or_else(|e| e.into_inner());
         let mut closed = 0usize;
         for mut c in players.drain(..) {
             if c.kill().is_ok() {
@@ -907,12 +907,12 @@ impl MediaEngine {
 
     pub fn shutdown(&self) {
         self.close_all_native_mpv();
-        let mut recs = self.recorders.lock().unwrap();
+        let mut recs = self.recorders.lock().unwrap_or_else(|e| e.into_inner());
         for (_, mut c) in recs.drain() {
             let _ = c.kill();
             let _ = c.wait();
         }
-        let mut g = self.go2rtc_proc.lock().unwrap();
+        let mut g = self.go2rtc_proc.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut c) = g.take() {
             let _ = c.kill();
             let _ = c.wait();

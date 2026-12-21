@@ -45,9 +45,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [hw, setHw] = useState<HardwareDiagnostics | null>(null);
   const [hwLoading, setHwLoading] = useState(false);
   const [webCfg, setWebCfg] = useState<WebAppConfig>({
-    enabled: true,
+    enabled: false,
     port: 8088,
     pin: "",
+    viewer_pin: "",
     allow_ptz: true,
   });
   const [webStatus, setWebStatus] = useState<WebAppStatus | null>(null);
@@ -102,7 +103,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setWebStatus(st);
       onNotify(
         st.running
-          ? `Đã bật Web Mobile PWA tại ${st.urls[0] || `http://127.0.0.1:${st.port}`}`
+          ? st.lan_access
+            ? `Đã bật Web Mobile PWA tại ${st.urls[0] || `http://127.0.0.1:${st.port}`}`
+            : `Đã bật Web Mobile PWA chỉ trên máy này tại http://127.0.0.1:${st.port}. Đặt mã PIN trong mục MCP/VPN để mở LAN.`
           : "Đã tắt Web Mobile PWA"
       );
     } catch (e) {

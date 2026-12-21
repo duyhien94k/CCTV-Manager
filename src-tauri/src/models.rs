@@ -324,7 +324,11 @@ impl Default for McpConfig {
             enabled: false,
             host: "127.0.0.1".to_string(),
             port: 3840,
-            bearer_token: format!("cctv-{}", &uuid::Uuid::new_v4().to_string()[..16]),
+            bearer_token: format!(
+                "cctv-{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            ),
             allow_status: true,
             allow_snapshot: true,
             allow_ptz: true,
@@ -424,7 +428,10 @@ pub struct ScheduleGrid {
 pub struct UserAccount {
     pub username: String,
     pub role: String, // "admin" | "supervisor" | "operator"
+    /// Stored PIN hash; redacted to "" when sent to the frontend.
     pub pin: String,
+    #[serde(default)]
+    pub pin_set: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,7 +439,10 @@ pub struct AppSettings {
     pub theme: String, // "light" | "dark"
     pub eco_mode: bool,
     pub global_ai_enabled: bool,
+    /// Stored PIN hash; redacted to "" when sent to the frontend.
     pub admin_pin: String,
+    #[serde(default)]
+    pub admin_pin_set: bool,
     pub custom_ffmpeg_path: String,
     pub custom_go2rtc_path: String,
     pub osd_show_name: bool,
@@ -554,20 +564,48 @@ pub struct VpnDiagnostics {
 pub struct WebAppConfig {
     pub enabled: bool,
     pub port: u16,
+    /// Stored PIN hash; redacted to "" when sent to the frontend.
     pub pin: String,
     #[serde(default)]
     pub viewer_pin: String,
     pub allow_ptz: bool,
+    #[serde(default)]
+    pub pin_set: bool,
+    #[serde(default)]
+    pub viewer_pin_set: bool,
+    /// Frontend-only intent flags: remove the stored PIN on save.
+    #[serde(default)]
+    pub clear_pin: bool,
+    #[serde(default)]
+    pub clear_viewer_pin: bool,
+}
+
+impl WebAppConfig {
+    /// A PIN is what authorizes exposing the Web App beyond this computer.
+    /// Whitespace-only values do not count.
+    pub fn has_pin(&self) -> bool {
+        !self.pin.trim().is_empty() || !self.viewer_pin.trim().is_empty()
+    }
+
+    pub fn lan_access_allowed(&self) -> bool {
+        self.has_pin()
+    }
 }
 
 impl Default for WebAppConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Secure by default: a fresh install must not open a LAN server
+            // before the user explicitly enables it and sets a PIN.
+            enabled: false,
             port: 8088,
             pin: String::new(),
             viewer_pin: String::new(),
             allow_ptz: true,
+            pin_set: false,
+            viewer_pin_set: false,
+            clear_pin: false,
+            clear_viewer_pin: false,
         }
     }
 }
@@ -577,6 +615,10 @@ pub struct WebAppStatus {
     pub running: bool,
     pub port: u16,
     pub urls: Vec<String>,
+    #[serde(default)]
+    pub lan_access: bool,
+    #[serde(default)]
+    pub auth_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -652,7 +694,8 @@ pub struct WebhookConfig {
 impl Default for WebhookConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Off by default; receiving webhooks also requires a secret.
+            enabled: false,
             secret: String::new(),
             tunnel_url: String::new(),
         }
@@ -860,7 +903,8 @@ impl Default for AppSettings {
             theme: "auto".to_string(),
             eco_mode: false,
             global_ai_enabled: true,
-            admin_pin: "1234".to_string(),
+            admin_pin: String::new(),
+            admin_pin_set: false,
             custom_ffmpeg_path: String::new(),
             custom_go2rtc_path: String::new(),
             osd_show_name: true,

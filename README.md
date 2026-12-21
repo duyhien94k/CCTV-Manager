@@ -47,11 +47,13 @@ Ghi hình 24/7 **luôn giữ nguyên luồng H.265 gốc (`-c:v copy`)** để t
 
 ### 6. GitHub Pages PWA, Mobile PWA LAN, Ứng dụng Android Native, MCP & Phân quyền
 - **GitHub Pages Field Toolkit & Remote PWA ([duyhien94k.github.io/CCTV-Manager](https://duyhien94k.github.io/CCTV-Manager/)):** Cài trực tiếp lên màn hình chính iOS/Android, chạy **100% Offline** bộ công cụ kỹ thuật viên (Ổ cứng/Băng thông, PoE/Sụt áp 12V/48V, FOV/DORI IEC 62676-4, Biên bản A4 & Checklist 10 mục, Bảng tra RTSP/Port), đồng thời hỗ trợ kết nối từ xa qua **HTTPS Tunnel** (Cloudflare Tunnel / Tailscale Serve) để xem Live WebRTC/fMP4, PTZ và quét SADP/Port từ xa qua PC! Tự động triển khai qua [.github/workflows/pages.yml](./.github/workflows/pages.yml).
-- **Mobile PWA LAN tích hợp sẵn (`:8088`):** Chạy ngay trên máy tính CCTV Manager để xem mượt trong mạng LAN không cần Internet; hỗ trợ thêm/xóa camera thủ công, cấu hình NTP Internet / đọc HDD / DDNS / chuyển chế độ XVR và đọc tổng quan Switch PoE Dahua `CS4xxx/TS`.
+- **Mobile PWA LAN tích hợp sẵn (`:8088`):** Mặc định tắt; khi bật mà chưa đặt PIN Admin/Viewer, máy chủ chỉ nghe tại `127.0.0.1` trên máy tính CCTV Manager. Đặt mã PIN để mở truy cập điện thoại trong mạng LAN/tunnel, xem mượt không cần Internet; hỗ trợ thêm/xóa camera thủ công, cấu hình NTP Internet / đọc HDD / DDNS / chuyển chế độ XVR và đọc tổng quan Switch PoE Dahua `CS4xxx/TS`.
 - **Ứng dụng Android Native (`mobile-android/`):** Ứng dụng Kotlin đi kèm động cơ **Native Android SADP/DHIP/ONVIF Multicast** và **`NativeDeviceClient`** (gọi thẳng Switch PoE Dahua `CS4xxx/TS` qua giao thức nhị phân TSP, cấu hình NTP & đọc HDD Hikvision ISAPI / Dahua CGI không cần PC), kèm workflow tự động build APK trên GitHub Actions ([.github/workflows/release.yml](./.github/workflows/release.yml)).
 - **MCP JSON-RPC HTTP Server (`:3840/mcp`):** Hỗ trợ tự sinh Bearer Token an toàn cho AI Agent (`camera_status`, `camera_snapshot`, `camera_ptz`).
 - **Tự đóng gói Phiên bản theo Quyền (Role Editions):** Xuất nhanh 3 phiên bản **Operator** (Chỉ xem), **Manager** (Xem lại + PTZ) và **Administrator** (Toàn quyền) — tự động ẩn/tắt các tính năng ngoài quyền để giao diện gọn nhẹ, an toàn vận hành.
 - **Giao diện Cyber-Radar & Windows System Tray:** Hỗ trợ 3 chế độ **Tự động / Sáng / Tối** với logo song bản Sáng/Tối, hỏi hành vi khi bấm nút `X` (thu nhỏ khay / tắt hẳn + ghi nhớ), khởi động cùng Windows (hiện hoặc chạy ẩn nền).
+
+> 🧪 **Mức độ kiểm chứng phần cứng:** xem [Ma trận kiểm thử phần cứng thật](docs/HARDWARE_TEST_MATRIX.md) — tài liệu phân biệt rõ tính năng đã chạy trên thiết bị thật với tính năng mới có trong code.
 
 ---
 

@@ -1082,3 +1082,32 @@ pub async fn check_and_heal_nvr_clock(
     }
     results
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guess_vendor_from_signature_ports() {
+        assert!(guess_vendor_from_ports(&[80, 8000]).contains("Hikvision"));
+        assert!(guess_vendor_from_ports(&[37777]).contains("Dahua"));
+        assert!(guess_vendor_from_ports(&[34567]).contains("XMeye"));
+        assert!(guess_vendor_from_ports(&[554, 8899]).contains("ONVIF"));
+        assert!(guess_vendor_from_ports(&[554]).contains("RTSP"));
+        assert!(guess_vendor_from_ports(&[]).contains("Không phát hiện"));
+    }
+
+    #[test]
+    fn parse_device_datetime_formats() {
+        assert!(parse_device_datetime("2026-12-21T10:30:00").is_some());
+        assert!(parse_device_datetime("2026-12-21 10:30:00").is_some());
+        assert!(parse_device_datetime("2026-12-21T10:30:00+07:00").is_some());
+        assert!(parse_device_datetime("garbage").is_none());
+        assert!(parse_device_datetime("").is_none());
+    }
+
+    #[test]
+    fn esc_html_covers_specials() {
+        assert_eq!(esc_html("<b>\"x\"</b> &"), "&lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp;");
+    }
+}

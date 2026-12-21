@@ -535,7 +535,9 @@ pub async fn auto_probe_camera(
                         }
                         // If password is empty, no need to test all 10 paths—they will all return 401
                         if pass_rtsp.is_empty() {
-                            return first_unauth.unwrap();
+                            if let Some(result) = first_unauth {
+                                return result;
+                            }
                         }
                     }
                     RtspProbeOutcome::Failed => {}
