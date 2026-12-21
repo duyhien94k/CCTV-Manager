@@ -143,6 +143,17 @@ cargo deny check licenses
 
 ---
 
+## Cập nhật v2.1.5
+
+- **Web App an toàn mặc định:** Tắt mặc định; bật mà chưa đặt PIN Admin/Viewer thì chỉ nghe `127.0.0.1`, đặt PIN mới mở LAN/tunnel. Viewer theo nguyên tắc deny-by-default (chỉ xem/PTZ theo quyền), webhook bắt buộc secret.
+- **Bảo mật dữ liệu:** PIN lưu dạng hash có salt, bỏ PIN mặc định `1234`, mật khẩu camera/NVR và cấu hình mã hoá khi lưu bằng khoá trong OS keyring; token MCP dài 64 ký tự hex.
+- **CSP Tauri** và thu hẹp phạm vi asset protocol; vá XSS tên camera/sự kiện trên PWA và Web App nhúng.
+- **CI pull request** (frontend + Rust test), bổ sung test SADP/parser/secret migration, khôi phục mutex poisoned thay vì panic.
+- **Hiệu năng & cấu trúc:** Code-splitting theo màn hình (bundle chính ~363 kB), tách file lớn, icon app bung tràn viền hết khung trắng, Android tắt backup + minify bản release.
+- **Ma trận kiểm thử phần cứng thật:** `docs/HARDWARE_TEST_MATRIX.md`.
+
+---
+
 ## Cập nhật v2.1.4
 
 - **SNMPv2c (`RFC 3621` `POWER-ETHERNET-MIB`) & Auto-Watchdog PoE (`drivers/snmp.rs`, `field_tools.rs`):** Tự reset cổng PoE khi camera mất phản hồi TCP theo ngưỡng lỗi, có cooldown & giới hạn số lần/giờ để tránh lặp vô hạn khi đứt cáp; fallback SNMP khi Switch không hỗ trợ HTTP/TSP.

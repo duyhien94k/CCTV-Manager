@@ -1,5 +1,5 @@
 /**
- * CCTV Manager — Unified Shared UI Adapter (v2.1.4)
+ * CCTV Manager — Unified Shared UI Adapter (v2.1.5)
  * Works seamlessly in 3 modes:
  *   - 'server'  : LAN Web App served by Tauri desktop (:8088) using session token / cookie
  *   - 'android' : Standalone Android APK via window.AndroidBridge
@@ -129,7 +129,7 @@
   }
 
   global.CctvShared = {
-    version: '2.1.4',
+    version: '2.1.5',
     mode: detectMode(),
     escHtml: escHtml,
     getSessionToken: getSessionToken,
