@@ -1336,7 +1336,7 @@ export const CamerasView: React.FC<CamerasViewProps> = ({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 [&>*]:min-w-0">
               <div>
                 <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Tên camera
@@ -1444,7 +1444,7 @@ export const CamerasView: React.FC<CamerasViewProps> = ({
 
               <div>
                 <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Giao thức điều khiển gốc (PTZ / Snapshot — không cần ONVIF)
+                  Giao thức điều khiển (PTZ / Snapshot)
                 </label>
                 <select
                   value={camForm.control_protocol}
@@ -1474,7 +1474,7 @@ export const CamerasView: React.FC<CamerasViewProps> = ({
               </div>
               <div>
                 <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  {camForm.id ? "Mắt / Kênh số (CH)" : "Số mắt ống kính (Camera 1 / 2 / 3 mắt cùng 1 IP)"}
+                  {camForm.id ? "Mắt / Kênh số (CH)" : "Số mắt ống kính (cùng 1 IP)"}
                 </label>
                 {camForm.id ? (
                   <select

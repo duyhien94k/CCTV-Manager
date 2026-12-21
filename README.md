@@ -143,6 +143,13 @@ cargo deny check licenses
 
 ---
 
+## Cập nhật v2.1.6
+
+- **Cập nhật trong ứng dụng:** Desktop tự kiểm tra bản mới khi mở app và có thẻ "Cập nhật phần mềm" trong Cài đặt (tải bộ cài đúng hệ điều hành, xác minh SHA-256, mở bộ cài). Android có nút kiểm tra cập nhật, tự tải APK và mở trình cài đặt. Bản phát hành kèm `SHA256SUMS.txt`.
+- **Sửa giao diện chồng chéo:** Ô nhập/ô chọn không còn tràn sang cột bên cạnh (thẻ Web App, form Thêm camera, thẻ cloud).
+
+---
+
 ## Cập nhật v2.1.5
 
 - **Web App an toàn mặc định:** Tắt mặc định; bật mà chưa đặt PIN Admin/Viewer thì chỉ nghe `127.0.0.1`, đặt PIN mới mở LAN/tunnel. Viewer theo nguyên tắc deny-by-default (chỉ xem/PTZ theo quyền), webhook bắt buộc secret.

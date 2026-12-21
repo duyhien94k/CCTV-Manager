@@ -20,6 +20,7 @@ import type {
   BinaryStatus,
   EditionBuildResult,
   HardwareDiagnostics,
+  UpdateInfo,
   WebAppConfig,
   WebAppStatus,
 } from "../types";
@@ -58,6 +59,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [editionZip, setEditionZip] = useState(true);
   const [buildingEdition, setBuildingEdition] = useState<string | null>(null);
   const [lastEditionBuild, setLastEditionBuild] = useState<EditionBuildResult | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+
+  const handleCheckUpdate = async () => {
+    setUpdateChecking(true);
+    try {
+      const info = await api.checkForUpdate();
+      setUpdateInfo(info);
+      onNotify(
+        info.update_available
+          ? `Có bản mới v${info.latest_version} (đang dùng v${info.current_version})`
+          : `Đang dùng bản mới nhất v${info.current_version}`
+      );
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.asset_url) return;
+    setUpdateInstalling(true);
+    onNotify(`Đang tải bản v${updateInfo.latest_version}...`);
+    try {
+      await api.downloadAndInstallUpdate(updateInfo);
+      onNotify("Đã tải xong và mở bộ cài. Cài đè lên bản hiện tại, dữ liệu được giữ nguyên.");
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      setUpdateInstalling(false);
+    }
+  };
 
   const handleBuildEdition = async (ed: "operator" | "manager" | "admin") => {
     setBuildingEdition(ed);
@@ -219,6 +254,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <Save className="w-3.5 h-3.5" />
             {t("settings.save_all", "Lưu tất cả cài đặt")}
           </button>
+        </div>
+      </div>
+
+      {/* Cập nhật phần mềm */}
+      <div className="glass-card p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+            <Download className="w-4 h-4 text-blue-500" />
+            Cập nhật phần mềm
+            {updateInfo && (
+              <span className="font-normal text-slate-500 dark:text-slate-400">
+                Đang dùng v{updateInfo.current_version}
+                {updateInfo.update_available
+                  ? ` · Có bản mới v${updateInfo.latest_version}`
+                  : " · Mới nhất"}
+              </span>
+            )}
+          </h3>
+          {updateInfo?.update_available && updateInfo.release_notes && (
+            <p className="mt-1 max-w-2xl whitespace-pre-line text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-4">
+              {updateInfo.release_notes}
+            </p>
+          )}
+          {updateInfo?.update_available && !updateInfo.asset_url && (
+            <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+              Bản mới chưa có file cài cho hệ điều hành này, hãy tải thủ công từ trang phát hành.
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button onClick={handleCheckUpdate} disabled={updateChecking} className="btn-secondary">
+            <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? "animate-spin" : ""}`} />
+            {updateChecking ? "Đang kiểm tra..." : "Kiểm tra cập nhật"}
+          </button>
+          {updateInfo?.update_available && updateInfo.asset_url && (
+            <button onClick={handleInstallUpdate} disabled={updateInstalling} className="btn-primary">
+              <Download className="w-3.5 h-3.5" />
+              {updateInstalling
+                ? "Đang tải..."
+                : `Cập nhật lên v${updateInfo.latest_version}`}
+            </button>
+          )}
+          {updateInfo?.update_available && (
+            <a
+              href={updateInfo.release_url}
+              target="_blank"
+              rel="noreferrer"
+              className="btn-secondary"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Trang phát hành
+            </a>
+          )}
         </div>
       </div>
 

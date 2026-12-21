@@ -121,6 +121,35 @@ class MainActivity : AppCompatActivity() {
             NativeDeviceClient.nvrGetLogsJson(brand, ip, port, user, pass)
 
         @JavascriptInterface
+        fun appVersion(): String =
+            packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+
+        @JavascriptInterface
+        fun checkForUpdate() {
+            Thread {
+                val json = AppUpdater.checkJson(appVersion())
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.onUpdateCheck && window.onUpdateCheck($json)", null
+                    )
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
+        fun installUpdate(assetUrl: String, sha256: String) {
+            Thread {
+                val msg = AppUpdater.downloadAndInstall(this@MainActivity, assetUrl, sha256)
+                runOnUiThread {
+                    webView.evaluateJavascript(
+                        "window.onUpdateInstall && window.onUpdateInstall(${org.json.JSONObject.quote(msg)})",
+                        null
+                    )
+                }
+            }.start()
+        }
+
+        @JavascriptInterface
         fun openServerUrl(url: String) {
             runOnUiThread { webView.loadUrl(url) }
         }

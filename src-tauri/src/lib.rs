@@ -11,6 +11,7 @@ mod onvif;
 mod platform;
 mod sadp;
 mod secrets;
+mod updater;
 mod web_server;
 
 use chrono::{Datelike, Local, Timelike};
@@ -25,6 +26,7 @@ use sysinfo::{Disks, System};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use updater::{check_for_update, download_and_install_update};
 use web_server::{detect_lan_urls, start_webapp_server, webapp_urls, WebAppHandle};
 
 pub(crate) use commands_plugins::*;
@@ -2631,6 +2633,8 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            check_for_update,
+            download_and_install_update,
             get_system_stats,
             get_binary_status,
             ensure_go2rtc,

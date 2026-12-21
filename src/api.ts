@@ -43,6 +43,7 @@ import type {
   StorageConfig,
   SubnetHostHit,
   SystemStats,
+  UpdateInfo,
   VpnDiagnostics,
   WebAppConfig,
   WebAppStatus,
@@ -63,6 +64,13 @@ export const toAssetUrl = (path: string) => {
 };
 
 export const api = {
+  checkForUpdate: () => invoke<UpdateInfo>("check_for_update"),
+  downloadAndInstallUpdate: (info: UpdateInfo) =>
+    invoke<string>("download_and_install_update", {
+      assetUrl: info.asset_url,
+      assetName: info.asset_name,
+      sha256: info.sha256,
+    }),
   getSystemStats: () => invoke<SystemStats>("get_system_stats"),
   getBinaryStatus: () => invoke<BinaryStatus>("get_binary_status"),
   ensureGo2rtc: () => invoke<number>("ensure_go2rtc"),

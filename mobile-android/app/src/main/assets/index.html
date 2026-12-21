@@ -111,6 +111,7 @@
         <div class="sub">Android Native · KTV &amp; SADP</div>
       </div>
     </div>
+    <button class="sec" id="updateBtn" style="padding:7px 9px" onclick="checkUpdate(true)" title="Kiểm tra cập nhật">⬆</button>
     <button class="sec" id="themeBtn" style="padding:7px 9px" onclick="cycleTheme()" title="Đổi Sáng / Tối / Tự động"><svg class="ico"><use href="#ic-auto"/></svg></button>
   </header>
 
@@ -607,6 +608,29 @@ function importSitesJson() {
     toast('Đã nhập ' + arr.length + ' công trình');
   } catch { toast('JSON lỗi cú pháp'); }
 }
+
+  // ---- Cập nhật ứng dụng ----
+  let pendingUpdate = null;
+  function checkUpdate(manual) {
+    if (!window.AndroidBridge || !AndroidBridge.checkForUpdate) {
+      if (manual) toast('Bản này chưa hỗ trợ kiểm tra cập nhật');
+      return;
+    }
+    if (manual) toast('Đang kiểm tra cập nhật...');
+    AndroidBridge.checkForUpdate();
+  }
+  window.onUpdateCheck = function (info) {
+    if (!info || !info.ok) { toast('Không kiểm tra được cập nhật'); return; }
+    if (!info.update_available) { toast('Đang dùng bản mới nhất v' + info.current_version); return; }
+    pendingUpdate = info;
+    if (confirm('Có bản mới v' + info.latest_version + ' (đang dùng v' + info.current_version + ').\n\n' +
+        (info.release_notes || '') + '\n\nTải và cài đặt ngay? Dữ liệu được giữ nguyên.')) {
+      toast('Đang tải bản v' + info.latest_version + '...');
+      AndroidBridge.installUpdate(info.asset_url, info.sha256 || '');
+    }
+  };
+  window.onUpdateInstall = function (msg) { toast(msg); };
+  setTimeout(function () { checkUpdate(false); }, 3000);
 </script>
 </body>
 </html>

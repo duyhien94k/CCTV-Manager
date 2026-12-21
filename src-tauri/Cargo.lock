@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "cctv-super-tauri"
-version = "2.1.5"
+version = "2.1.6"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",

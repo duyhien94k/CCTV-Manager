@@ -683,3 +683,16 @@ export interface WebAppStatus {
   lan_access?: boolean;
   auth_required?: boolean;
 }
+
+export interface UpdateInfo {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+  sha256: string | null;
+}

@@ -184,6 +184,10 @@
 
   .input-base,
   .input-field {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0.45rem 0.75rem;
     border-radius: 0.75rem;
     background: #ffffff;

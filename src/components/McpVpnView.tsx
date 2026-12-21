@@ -767,7 +767,7 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-4 space-y-1">
+          <div className="md:col-span-3 min-w-0 space-y-1">
             <label className="block text-slate-500 font-medium">Địa chỉ truy cập Web App</label>
             <div className="flex flex-wrap gap-1.5">
               {(webStatus?.urls?.length ? webStatus.urls : [`http://127.0.0.1:${webCfg.port}`]).map((u) => (
@@ -798,7 +798,7 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
             </div>
           </div>
 
-          <div className="md:col-span-1">
+          <div className="md:col-span-1 min-w-0">
             <label className="block text-slate-500 mb-1">Cổng</label>
             <input
               type="number"
@@ -852,7 +852,7 @@ export const McpVpnView: React.FC<McpVpnViewProps> = ({
             )}
           </div>
 
-          <div className="md:col-span-3 flex flex-wrap items-center justify-end gap-2">
+          <div className="md:col-span-4 min-w-0 flex flex-wrap items-center justify-end gap-2">
             <label className="flex items-center gap-1.5 mr-auto md:mr-0">
               <input
                 type="checkbox"

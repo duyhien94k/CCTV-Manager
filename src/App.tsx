@@ -173,6 +173,24 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  // Tự kiểm tra bản cập nhật một lần khi mở app (im lặng nếu lỗi/không có bản mới)
+  useEffect(() => {
+    if (!isTauri()) return;
+    const t = setTimeout(() => {
+      api
+        .checkForUpdate()
+        .then((info) => {
+          if (info.update_available) {
+            notify(
+              `Có bản cập nhật v${info.latest_version} (đang dùng v${info.current_version}). Vào Cài đặt > Cập nhật phần mềm để nâng cấp.`
+            );
+          }
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => clearTimeout(t);
+  }, [notify]);
+
   // Apply auto / light / dark theme to <html> with live OS theme listener
   useEffect(() => {
     const root = document.documentElement;
