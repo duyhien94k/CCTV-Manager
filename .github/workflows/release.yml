@@ -1,0 +1,181 @@
+name: Build & Release Cross-Platform (Windows / Linux / macOS)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  license-audit:
+    name: GPLv3 License Compliance (cargo-deny)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check licenses
+
+  build-matrix:
+    name: Build ${{ matrix.os_tag }}
+    needs: license-audit
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            os_tag: windows-x64
+            ext: ".exe"
+          - runner: ubuntu-22.04
+            os_tag: linux-x64
+            ext: ""
+          - runner: macos-latest
+            os_tag: macos-arm64
+            ext: ""
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+
+      - name: Build Frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build CCTV Manager & Clean Driver Worker (${{ matrix.os_tag }})
+        working-directory: src-tauri
+        run: |
+          cargo build --release --bins
+
+      - name: Build Windows Inno Setup Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if ($iscc) {
+            & $iscc installer\CCTV-Manager-Setup.iss
+          } else {
+            Write-Host "ISCC not found, skipping Inno Setup packaging"
+          }
+
+      - name: Package Release Artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          cp "src-tauri/target/release/cctv-driver-worker${{ matrix.ext }}" \
+             "release-assets/cctv-driver-worker-${{ matrix.os_tag }}${{ matrix.ext }}"
+          cp "src-tauri/target/release/cctv-super-tauri${{ matrix.ext }}" \
+             "release-assets/CCTV-Manager-${{ matrix.os_tag }}${{ matrix.ext }}"
+          if [ -f "src-tauri/target/release/WebView2Loader.dll" ]; then
+            cp "src-tauri/target/release/WebView2Loader.dll" "release-assets/WebView2Loader.dll"
+          fi
+          if ls dist-installer/CCTV-Manager-Setup-*.exe 1> /dev/null 2>&1; then
+            cp dist-installer/CCTV-Manager-Setup-*.exe release-assets/
+          fi
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cctv-manager-${{ matrix.os_tag }}
+          path: release-assets/*
+
+  build-android-apk:
+    name: Build Android APK (Native SADP + Mobile Client)
+    needs: license-audit
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Sync version from tag (Android)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          echo "Building Android APK version: $VER (run=$GITHUB_RUN_NUMBER)"
+          sed -i "s/versionName = \".*\"/versionName = \"$VER\"/" mobile-android/app/build.gradle.kts
+
+      - name: Decode Android Release Keystore (if configured in Secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/mobile-android/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/mobile-android/release.keystore" >> "$GITHUB_ENV"
+            echo "Using persistent release keystore ✓"
+          else
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 not set; falling back to ephemeral debug keystore (signature will change per build)."
+          fi
+
+      - name: Build Android APK
+        working-directory: mobile-android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle assembleRelease
+
+      - name: Package Android APK
+        run: |
+          mkdir -p android-assets
+          cp mobile-android/app/build/outputs/apk/release/app-release.apk android-assets/CCTV-Manager-Android.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cctv-manager-android
+          path: android-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-matrix, build-android-apk]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download all OS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd all-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: all-assets/*
+          generate_release_notes: true

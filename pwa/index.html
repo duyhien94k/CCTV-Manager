@@ -1,0 +1,1313 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,viewport-fit=cover" />
+  <meta name="theme-color" content="#080d18" id="meta-theme-color" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="CCTV Manager" />
+  <meta name="description" content="CCTV Manager PWA — Bộ công cụ kỹ thuật viên CCTV 100% Offline & Kết nối Giám sát từ xa HTTPS." />
+  <link rel="icon" href="./icon-dark.png" type="image/png" />
+  <link rel="apple-touch-icon" href="./icon-dark.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <title>CCTV Manager · Field Toolkit &amp; Remote PWA</title>
+  <style>
+    :root {
+      --bg: #f3f7fd;
+      --bg2: #eaf1fb;
+      --surface: #ffffff;
+      --surface2: #f8fbff;
+      --border: #d7e3f4;
+      --text: #0f172a;
+      --muted: #5b6b82;
+      --accent: #2563eb;
+      --accent2: #06b6d4;
+      --accent-soft: rgba(37, 99, 235, 0.10);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.12);
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.13);
+      --danger: #dc2626;
+      --danger-soft: rgba(220, 38, 38, 0.12);
+      --shadow: 0 8px 28px rgba(15, 23, 42, 0.06);
+      --radius: 16px;
+    }
+    html.dark {
+      --bg: #070c17;
+      --bg2: #0d1628;
+      --surface: #111c32;
+      --surface2: #162440;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #eef4ff;
+      --muted: #93a7c6;
+      --accent: #3b82f6;
+      --accent2: #22d3ee;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --ok: #34d399;
+      --ok-soft: rgba(16, 185, 129, 0.16);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.15);
+      --danger: #f87171;
+      --danger-soft: rgba(248, 113, 113, 0.16);
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background:
+        radial-gradient(circle at 18% 0%, rgba(37, 99, 235, 0.12), transparent 42%),
+        radial-gradient(circle at 86% 12%, rgba(6, 182, 212, 0.10), transparent 36%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding-bottom: 84px;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Header */
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 16px;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand img { width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0; }
+    .brand-title { font-weight: 800; font-size: 15px; line-height: 1.15; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface2); color: var(--text);
+      cursor: pointer; transition: .15s ease;
+    }
+    .pill:hover { border-color: var(--accent); }
+    .pill.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; border: none; }
+    .pill.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+    .dot { width: 8px; height: 8px; border-radius: 99px; background: var(--ok); display: inline-block; }
+    .dot.offline { background: var(--accent2); }
+
+    /* Container & Desktop Tabs */
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 16px; }
+    .nav-tabs {
+      display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap;
+    }
+    .nav-tab {
+      flex: 1; min-width: 145px;
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 11px 14px; border-radius: 12px; font-weight: 700; font-size: 13px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+      cursor: pointer; transition: .15s ease;
+    }
+    .nav-tab.active {
+      background: linear-gradient(135deg, var(--accent), #1d4ed8);
+      color: #fff; border-color: transparent;
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.28);
+    }
+
+    /* Mobile Bottom Bar */
+    .bottom-nav {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 45;
+      display: none; grid-template-columns: repeat(3, 1fr); gap: 4px;
+      padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+      background: color-mix(in srgb, var(--surface) 94%, transparent);
+      backdrop-filter: blur(14px);
+      border-top: 1px solid var(--border);
+    }
+    .bottom-btn {
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      padding: 6px 4px; border: none; background: transparent; color: var(--muted);
+      font-size: 11px; font-weight: 700; border-radius: 10px; cursor: pointer;
+    }
+    .bottom-btn.active { color: var(--accent); background: var(--accent-soft); }
+    @media (max-width: 720px) {
+      .nav-tabs { display: none; }
+      .bottom-nav { display: grid; }
+      .brand-sub { display: none; }
+    }
+
+    /* Cards & Grid */
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow);
+      margin-bottom: 14px;
+    }
+    .card-title {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 15px; font-weight: 800; margin: 0 0 12px;
+    }
+    .sub-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 14px; }
+    .sub-tab {
+      white-space: nowrap; padding: 8px 13px; border-radius: 10px; font-size: 12.5px; font-weight: 700;
+      border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer;
+    }
+    .sub-tab.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
+    .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .grid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 760px) {
+      .grid2, .grid3, .grid4 { grid-template-columns: 1fr; }
+    }
+
+    label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--muted); }
+    input, select, textarea {
+      width: 100%; padding: 9px 11px; border-radius: 10px; font-size: 13.5px; font-family: inherit;
+      border: 1px solid var(--border); background: var(--surface2); color: var(--text);
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 700;
+      border: 1px solid var(--border); background: var(--surface2); color: var(--text); cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary { background: linear-gradient(135deg, var(--accent), #1d4ed8); color: #fff; border: none; }
+    .btn.ok { background: var(--ok); color: #fff; border: none; }
+    .btn.danger { background: var(--danger); color: #fff; border: none; }
+    .btn.sm { padding: 6px 10px; font-size: 12px; }
+
+    .kpi {
+      background: var(--surface2); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+    .kpi-val { font-size: 22px; font-weight: 800; margin-top: 4px; color: var(--accent); }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 99px;
+      font-size: 11px; font-weight: 700;
+    }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.warn { background: var(--warn-soft); color: var(--warn); }
+    .badge.danger { background: var(--danger-soft); color: var(--danger); }
+    .badge.info { background: var(--accent-soft); color: var(--accent); }
+
+    .alert {
+      padding: 11px 13px; border-radius: 12px; font-size: 12.5px; line-height: 1.5;
+      border: 1px solid var(--border); background: var(--surface2);
+    }
+    .alert.warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+    .alert.ok { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+    .alert.danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px; padding: 2px 6px; border-radius: 6px;
+      background: var(--bg2); border: 1px solid var(--border); word-break: break-all;
+    }
+
+    /* Checklist & Table */
+    .check-row {
+      display: flex; align-items: center; gap: 10px; padding: 8px 10px;
+      border-radius: 10px; border: 1px solid var(--border); background: var(--surface2);
+      margin-bottom: 6px; font-size: 13px;
+    }
+    .check-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--accent); flex-shrink: 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { font-size: 11px; text-transform: uppercase; color: var(--muted); background: var(--surface2); }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+
+    /* Remote Live Wall */
+    .cam-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cam-grid.g1 { grid-template-columns: 1fr; }
+    .cam-grid.g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cam-grid.g9 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 680px) { .cam-grid.g4, .cam-grid.g9 { grid-template-columns: 1fr; } }
+    .cam-tile {
+      position: relative; background: #050912; border-radius: 12px; overflow: hidden;
+      border: 2px solid transparent; aspect-ratio: 16 / 9; cursor: pointer;
+    }
+    .cam-tile.selected { border-color: var(--accent2); }
+    .cam-tile video, .cam-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cam-label {
+      position: absolute; top: 8px; left: 8px; right: 8px;
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+      pointer-events: none;
+    }
+    .cam-chip {
+      background: rgba(5, 10, 22, 0.78); color: #eef4ff; padding: 3px 8px;
+      border-radius: 8px; font-size: 11.5px; font-weight: 700; backdrop-filter: blur(6px);
+    }
+    .ptz-pad {
+      display: grid; grid-template-columns: repeat(3, 52px); gap: 8px; justify-content: center; margin: 10px auto;
+    }
+    .ptz-btn {
+      width: 52px; height: 46px; border-radius: 12px; border: 1px solid var(--border);
+      background: var(--surface2); color: var(--text); font-size: 17px; font-weight: 800; cursor: pointer;
+      user-select: none; touch-action: none;
+    }
+    .ptz-btn:active { background: var(--accent); color: #fff; transform: scale(0.95); }
+    .ptz-btn.stop { background: var(--accent); color: #fff; border: none; }
+
+    .hidden { display: none !important; }
+    .toast {
+      position: fixed; right: 16px; bottom: 86px; z-index: 60;
+      padding: 10px 14px; border-radius: 12px; background: #0f172a; color: #fff;
+      font-size: 13px; font-weight: 600; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      opacity: 0; pointer-events: none; transform: translateY(10px); transition: .2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media print {
+      body { background: #fff !important; color: #000 !important; padding: 0; }
+      .topbar, .nav-tabs, .bottom-nav, .sub-tabs, .no-print { display: none !important; }
+      .card { box-shadow: none !important; border: none !important; padding: 0 !important; }
+    }
+  </style>
+  <script src="cctv-shared.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img id="brand-logo" src="./icon-dark.png" alt="CCTV Manager" />
+      <div>
+        <div class="brand-title">CCTV Manager · PWA</div>
+        <div class="brand-sub" data-i18n="subtitle">Bộ Công cụ KTV Offline &amp; Giám sát Từ xa HTTPS</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="conn-pill" class="pill ok"><span class="dot offline" id="conn-dot"></span><span id="conn-label" data-i18n="mode_offline">KTV Offline</span></span>
+      <button id="btn-install" class="pill primary hidden" data-i18n="install_pwa">+ Cài App</button>
+      <button id="btn-lang" class="pill" title="Language">Auto</button>
+      <button id="btn-theme" class="pill" title="Theme">◐</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="toolkit" onclick="switchTab('toolkit')">🛠 <span data-i18n="tab_toolkit">Bộ Công cụ KTV (Offline)</span></button>
+      <button class="nav-tab" data-tab="remote" onclick="switchTab('remote')">📡 <span data-i18n="tab_remote">Kết nối Từ xa (Live &amp; PTZ)</span></button>
+      <button class="nav-tab" data-tab="downloads" onclick="switchTab('downloads')">⬇ <span data-i18n="tab_downloads">Tải App &amp; Hướng dẫn</span></button>
+    </nav>
+
+    <!-- ===================== TAB 1: OFFLINE FIELD TOOLKIT ===================== -->
+    <section id="sec-toolkit">
+      <div class="sub-tabs no-print">
+        <button class="sub-tab active" data-tool="hdd" onclick="switchTool('hdd')" data-i18n="tool_hdd">💾 Ổ cứng &amp; Băng thông</button>
+        <button class="sub-tab" data-tool="poe" onclick="switchTool('poe')" data-i18n="tool_poe">⚡ PoE &amp; Sụt áp</button>
+        <button class="sub-tab" data-tool="dori" onclick="switchTool('dori')" data-i18n="tool_dori">🔭 Góc kính FOV &amp; DORI</button>
+        <button class="sub-tab" data-tool="handover" onclick="switchTool('handover')" data-i18n="tool_handover">📋 Biên bản A4 &amp; Checklist</button>
+        <button class="sub-tab" data-tool="rtsp" onclick="switchTool('rtsp')" data-i18n="tool_rtsp">🔌 Bảng tra RTSP / Port</button>
+      </div>
+
+      <!-- Tool 1: HDD & Bandwidth -->
+      <div id="tool-hdd" class="card">
+        <div class="card-title">
+          <span data-i18n="hdd_title">Tính dung lượng Ổ cứng &amp; Băng thông Camera</span>
+          <span class="badge ok" data-i18n="works_offline">Hoạt động 100% Offline</span>
+        </div>
+        <div class="grid3">
+          <label class="field"><span data-i18n="hdd_cams">Số lượng Camera</span><input id="hdd-cams" type="number" min="1" max="512" value="8" oninput="calcHdd()" /></label>
+          <label class="field"><span data-i18n="hdd_preset">Độ phân giải (Preset nhanh)</span>
+            <select id="hdd-preset" onchange="applyHddPreset()">
+              <option value="2048">2MP / 1080p (~2048 kbps)</option>
+              <option value="4096" selected>4MP / 2K (~4096 kbps)</option>
+              <option value="5120">5MP (~5120 kbps)</option>
+              <option value="8192">8MP / 4K (~8192 kbps)</option>
+              <option value="1024">Sub-stream SD (~1024 kbps)</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="hdd_bitrate">Bitrate thực tế / cam (kbps)</span><input id="hdd-bitrate" type="number" min="128" max="32000" value="4096" oninput="calcHdd()" /></label>
+          <label class="field"><span data-i18n="hdd_codec">Chuẩn nén Video</span>
+            <select id="hdd-codec" onchange="calcHdd()">
+              <option value="1.0">H.264 (Tiêu chuẩn)</option>
+              <option value="0.58" selected>H.265 / HEVC (Tiết kiệm ~42%)</option>
+              <option value="0.40">H.265+ / Smart Codec (Tiết kiệm ~60%)</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="hdd_hours">Số giờ ghi / ngày</span><input id="hdd-hours" type="number" min="1" max="24" value="24" oninput="calcHdd()" /></label>
+          <label class="field"><span data-i18n="hdd_days">Số ngày lưu trữ</span><input id="hdd-days" type="number" min="1" max="365" value="30" oninput="calcHdd()" /></label>
+        </div>
+        <div class="grid4" style="margin-top:14px">
+          <div class="kpi"><div class="kpi-label" data-i18n="hdd_total">Tổng dung lượng cần</div><div class="kpi-val" id="res-hdd-tb">—</div><div class="kpi-sub" id="res-hdd-gb">—</div></div>
+          <div class="kpi"><div class="kpi-label" data-i18n="hdd_rec">Đề xuất ổ cứng (+15% dự phòng)</div><div class="kpi-val" id="res-hdd-rec">—</div><div class="kpi-sub" data-i18n="hdd_rec_sub">WD Purple / Seagate SkyHawk</div></div>
+          <div class="kpi"><div class="kpi-label" data-i18n="hdd_bw">Tổng băng thông vào NVR</div><div class="kpi-val" id="res-hdd-bw">—</div><div class="kpi-sub" id="res-hdd-net">—</div></div>
+          <div class="kpi"><div class="kpi-label" data-i18n="hdd_per_day">Dung lượng / ngày</div><div class="kpi-val" id="res-hdd-day">—</div><div class="kpi-sub" id="res-hdd-per-cam">—</div></div>
+        </div>
+      </div>
+
+      <!-- Tool 2: PoE & Voltage Drop -->
+      <div id="tool-poe" class="card hidden">
+        <div class="card-title">
+          <span data-i18n="poe_title">Tính ngân sách PoE &amp; Sụt áp Dây nguồn (12V / 48V)</span>
+          <span class="badge ok" data-i18n="works_offline">Hoạt động 100% Offline</span>
+        </div>
+        <div class="grid3">
+          <label class="field"><span data-i18n="poe_mode">Loại nguồn cấp</span>
+            <select id="poe-volt" onchange="calcPoe()">
+              <option value="12">Nguồn rời 12V DC (Camera Analog / IP)</option>
+              <option value="48" selected>PoE chuẩn 48V DC (802.3af/at)</option>
+              <option value="24">Nguồn 24V AC/DC (PTZ / Speed Dome)</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="poe_cams">Số lượng Camera trên Switch / Nguồn tổng</span><input id="poe-cams" type="number" min="1" max="128" value="8" oninput="calcPoe()" /></label>
+          <label class="field"><span data-i18n="poe_watt">Công suất mỗi Camera (W — tính cả hồng ngoại)</span><input id="poe-watt" type="number" min="1" max="90" step="0.5" value="8" oninput="calcPoe()" /></label>
+          <label class="field"><span data-i18n="poe_dist">Chiều dài dây tới Camera xa nhất (mét)</span><input id="poe-dist" type="number" min="1" max="500" value="65" oninput="calcPoe()" /></label>
+          <label class="field"><span data-i18n="poe_wire">Tiết diện / Loại cáp đồng</span>
+            <select id="poe-wire" onchange="calcPoe()">
+              <option value="0.20">Cat5e đồng chuẩn 24AWG (0.20 mm²)</option>
+              <option value="0.26" selected>Cat6 đồng chuẩn 23AWG (0.26 mm²)</option>
+              <option value="0.50">Dây điện Cadivi 2×0.5 mm²</option>
+              <option value="0.75">Dây điện Cadivi 2×0.75 mm²</option>
+              <option value="1.00">Dây điện Cadivi 2×1.0 mm²</option>
+              <option value="1.50">Dây điện Cadivi 2×1.5 mm²</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="poe_mat">Chất liệu lõi dây</span>
+            <select id="poe-mat" onchange="calcPoe()">
+              <option value="0.0175" selected>Đồng nguyên chất (Pure Copper)</option>
+              <option value="0.0282">Hợp kim nhôm mạ đồng (CCA — cản trở cao)</option>
+            </select>
+          </label>
+        </div>
+        <div class="grid4" style="margin-top:14px">
+          <div class="kpi"><div class="kpi-label" data-i18n="poe_budget">Tổng công suất nguồn (+25%)</div><div class="kpi-val" id="res-poe-w">—</div><div class="kpi-sub" id="res-poe-sw">—</div></div>
+          <div class="kpi"><div class="kpi-label" data-i18n="poe_vdrop">Sụt áp trên đường dây</div><div class="kpi-val" id="res-poe-drop">—</div><div class="kpi-sub" id="res-poe-pct">—</div></div>
+          <div class="kpi"><div class="kpi-label" data-i18n="poe_vend">Điện áp tới chân Camera</div><div class="kpi-val" id="res-poe-end">—</div><div class="kpi-sub" id="res-poe-amp">—</div></div>
+          <div class="kpi"><div class="kpi-label" data-i18n="poe_status">Đánh giá thi công</div><div class="kpi-val" id="res-poe-badge" style="font-size:16px">—</div><div class="kpi-sub" id="res-poe-tip">—</div></div>
+        </div>
+      </div>
+
+      <!-- Tool 3: FOV & DORI -->
+      <div id="tool-dori" class="card hidden">
+        <div class="card-title">
+          <span data-i18n="dori_title">Tính Góc mở Ống kính (FOV) &amp; Chuẩn IEC 62676-4 DORI</span>
+          <span class="badge ok" data-i18n="works_offline">Hoạt động 100% Offline</span>
+        </div>
+        <div class="grid3">
+          <label class="field"><span data-i18n="dori_focal">Tiêu cự ống kính (mm)</span>
+            <select id="dori-focal" onchange="calcDori()">
+              <option value="2.8" selected>2.8 mm (Góc siêu rộng — trong nhà / sân)</option>
+              <option value="3.6">3.6 mm (Góc rộng phổ thông)</option>
+              <option value="4.0">4.0 mm (Cổng / hành lang)</option>
+              <option value="6.0">6.0 mm (Soi biển số / lối đi xa)</option>
+              <option value="8.0">8.0 mm (Đường dài)</option>
+              <option value="12.0">12.0 mm (Tele chuyên dụng)</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="dori_sensor">Kích thước cảm biến</span>
+            <select id="dori-sensor" onchange="calcDori()">
+              <option value="5.18,3.89" selected>1/2.8" CMOS (Phổ biến nhất)</option>
+              <option value="5.37,4.04">1/2.7" CMOS</option>
+              <option value="7.18,5.32">1/1.8" ColorVu / Full-Color</option>
+              <option value="4.80,3.60">1/3" CMOS</option>
+            </select>
+          </label>
+          <label class="field"><span data-i18n="dori_res">Độ phân giải ngang (Pixel)</span>
+            <select id="dori-res" onchange="calcDori()">
+              <option value="1920">2MP (1920 × 1080)</option>
+              <option value="2560" selected>4MP (2560 × 1440)</option>
+              <option value="2880">5MP (2880 × 1620)</option>
+              <option value="3840">8MP / 4K (3840 × 2160)</option>
+            </select>
+          </label>
+        </div>
+        <div class="grid4" style="margin-top:14px">
+          <div class="kpi"><div class="kpi-label">FOV (Ngang × Dọc)</div><div class="kpi-val" id="res-fov">—</div><div class="kpi-sub" id="res-w10">—</div></div>
+          <div class="kpi"><div class="kpi-label">Detect (25 px/m)</div><div class="kpi-val" id="res-d">—</div><div class="kpi-sub" data-i18n="dori_d">Phát hiện có người</div></div>
+          <div class="kpi"><div class="kpi-label">Recognize (125 px/m)</div><div class="kpi-val" id="res-r">—</div><div class="kpi-sub" data-i18n="dori_r">Nhận ra người quen / biển số</div></div>
+          <div class="kpi"><div class="kpi-label">Identify (250 px/m)</div><div class="kpi-val" id="res-i">—</div><div class="kpi-sub" data-i18n="dori_i">Nhận diện rõ khuôn mặt</div></div>
+        </div>
+      </div>
+
+      <!-- Tool 4: A4 Handover Report & 10-Item Checklist -->
+      <div id="tool-handover" class="card hidden">
+        <div class="card-title">
+          <span data-i18n="ho_title">Biên bản Nghiệm thu Công trình A4 &amp; Checklist 10 Hạng mục</span>
+          <button class="btn primary sm no-print" onclick="window.print()" data-i18n="ho_print">🖨 In / Xuất PDF A4</button>
+        </div>
+        <div class="grid2" style="margin-bottom:12px">
+          <label class="field"><span data-i18n="ho_project">Tên công trình / Khách hàng</span><input id="ho-project" placeholder="VD: Hệ thống Camera Kho Xưởng ABC" oninput="saveHandover()" /></label>
+          <label class="field"><span data-i18n="ho_date">Ngày bàn giao</span><input id="ho-date" type="date" oninput="saveHandover()" /></label>
+          <label class="field"><span data-i18n="ho_addr">Địa chỉ lắp đặt</span><input id="ho-addr" placeholder="Số nhà, Đường, Quận/Huyện..." oninput="saveHandover()" /></label>
+          <label class="field"><span data-i18n="ho_tech">Kỹ thuật viên phụ trách</span><input id="ho-tech" placeholder="Họ tên &amp; SĐT kỹ thuật" oninput="saveHandover()" /></label>
+          <label class="field"><span data-i18n="ho_spec">Cấu hình thiết bị (NVR / Số Cam / HDD / Switch)</span><input id="ho-spec" placeholder="VD: 1 NVR 16CH, 8 Cam 4MP PoE, 1 HDD 6TB, 1 Switch 8P" oninput="saveHandover()" /></label>
+          <label class="field"><span data-i18n="ho_note">Ghi chú &amp; Tài khoản bàn giao (Không ghi mật khẩu nhạy cảm nếu chia sẻ)</span><input id="ho-note" placeholder="Đã đổi mật khẩu mặc định, bàn giao quyền Admin cho chủ đầu tư" oninput="saveHandover()" /></label>
+        </div>
+        <div style="font-weight:800;font-size:13px;margin:10px 0 8px" data-i18n="ho_checklist">Checklist 10 hạng mục nghiệm thu thực địa:</div>
+        <div id="ho-checks"></div>
+        <div class="grid2" style="margin-top:20px;text-align:center;font-size:12.5px">
+          <div style="padding:14px;border:1px dashed var(--border);border-radius:12px">
+            <strong data-i18n="ho_sign_cust">ĐẠI DIỆN CHỦ ĐẦU TƯ</strong><br/><span style="color:var(--muted)">(Ký, ghi rõ họ tên)</span><div style="height:54px"></div>
+          </div>
+          <div style="padding:14px;border:1px dashed var(--border);border-radius:12px">
+            <strong data-i18n="ho_sign_tech">KỸ THUẬT VIÊN BÀN GIAO</strong><br/><span style="color:var(--muted)">(Ký, ghi rõ họ tên)</span><div style="height:54px"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tool 5: Multi-Vendor RTSP & Port Cheat Sheet -->
+      <div id="tool-rtsp" class="card hidden">
+        <div class="card-title">
+          <span data-i18n="rtsp_title">Bảng tra nhanh URL RTSP &amp; Cổng mặc định Đa hãng</span>
+          <span class="badge info">10 Hãng phổ biến</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Hãng / Hệ</th>
+                <th>Cổng (HTTP / RTSP / SDK)</th>
+                <th>Luồng chính (Main HD)</th>
+                <th>Luồng phụ (Sub SD)</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="rtsp-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 2: REMOTE HTTPS CLIENT ===================== -->
+    <section id="sec-remote" class="hidden">
+      <div class="card">
+        <div class="card-title">
+          <span data-i18n="rem_title">Kết nối từ xa tới CCTV Manager PC (HTTPS Tunnel)</span>
+          <span id="rem-status-badge" class="badge warn" data-i18n="rem_disconnected">Chưa kết nối</span>
+        </div>
+        <div class="grid3">
+          <label class="field" style="grid-column: span 2">
+            <span data-i18n="rem_url_lbl">Địa chỉ Server HTTPS (Cloudflare Tunnel / Tailscale HTTPS / Tên miền SSL)</span>
+            <input id="rem-url" type="url" placeholder="https://cctv-cua-ban.trycloudflare.com" />
+          </label>
+          <label class="field">
+            <span data-i18n="rem_pin_lbl">Mã PIN Web App (nếu đã đặt)</span>
+            <input id="rem-pin" type="password" placeholder="Để trống nếu không đặt" />
+          </label>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center">
+          <button class="btn primary" onclick="connectRemote()" data-i18n="rem_connect">🔗 Kết nối Server</button>
+          <button class="btn" onclick="disconnectRemote()" data-i18n="rem_disconnect">Ngắt kết nối</button>
+          <span style="font-size:12px;color:var(--muted)" id="rem-hint"></span>
+        </div>
+        <div id="rem-mixed-warn" class="alert warn hidden" style="margin-top:12px">
+          <strong data-i18n="mixed_title">⚠ Trình duyệt chặn kết nối HTTP từ trang HTTPS (Mixed Content):</strong><br/>
+          <span data-i18n="mixed_body">• Nếu bạn đang ở cùng mạng <b>LAN / Wi-Fi</b>: hãy mở trực tiếp địa chỉ <code>http://&lt;IP-PC&gt;:8088</code> (PWA tích hợp sẵn trên máy tính) hoặc dùng <b>App Android Native</b>.<br/>• Nếu muốn xem từ xa qua <b>GitHub Pages HTTPS</b>: chạy 1 lệnh miễn phí trên PC: <code>cloudflared tunnel --url http://127.0.0.1:8088</code> rồi dán link <code>https://*.trycloudflare.com</code> vào ô trên.</span>
+        </div>
+      </div>
+
+      <div id="rem-workspace" class="hidden">
+        <!-- Live Wall -->
+        <div class="card">
+          <div class="card-title">
+            <span>📹 <span data-i18n="rem_live">Giám sát Trực tiếp</span> (<span id="rem-cam-count">0</span>)</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <select id="rem-grid" style="width:auto;padding:5px 8px;font-size:12px" onchange="applyGrid()">
+                <option value="g1">1 ô</option>
+                <option value="g4" selected>4 ô</option>
+                <option value="g9">9 ô</option>
+              </select>
+              <select id="rem-quality" style="width:auto;padding:5px 8px;font-size:12px" onchange="reloadAllStreams()">
+                <option value="sub" selected>SD (Nhẹ 4G)</option>
+                <option value="hd">HD (Sắc nét)</option>
+              </select>
+              <select id="rem-mode" style="width:auto;padding:5px 8px;font-size:12px" onchange="reloadAllStreams()">
+                <option value="webrtc" selected>WebRTC (Thấp trễ)</option>
+                <option value="mp4">fMP4 Stream</option>
+                <option value="snapshot">Snapshot 1.5s</option>
+              </select>
+              <button class="btn sm" onclick="reloadAllStreams()">↻</button>
+            </div>
+          </div>
+          <div id="cam-grid" class="cam-grid g4"></div>
+        </div>
+
+        <!-- PTZ + Remote Field Diagnostics -->
+        <div class="grid2">
+          <div class="card">
+            <div class="card-title">
+              <span>🎮 PTZ · <span id="ptz-cam-name" style="color:var(--accent)">—</span></span>
+              <button class="btn sm" onclick="downloadSnapshot()" data-i18n="rem_snap">📷 Chụp ảnh</button>
+            </div>
+            <div class="ptz-pad">
+              <button class="ptz-btn" onpointerdown="ptz('up_left')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">↖</button>
+              <button class="ptz-btn" onpointerdown="ptz('up')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">↑</button>
+              <button class="ptz-btn" onpointerdown="ptz('up_right')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">↗</button>
+              <button class="ptz-btn" onpointerdown="ptz('left')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">←</button>
+              <button class="ptz-btn stop" onclick="ptz('stop')">■</button>
+              <button class="ptz-btn" onpointerdown="ptz('right')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">→</button>
+              <button class="ptz-btn" onpointerdown="ptz('down_left')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">↙</button>
+              <button class="ptz-btn" onpointerdown="ptz('down')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">↓</button>
+              <button class="ptz-btn" onpointerdown="ptz('down_right')" onpointerup="ptz('stop')" onpointercancel="ptz('stop')">↘</button>
+            </div>
+            <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px">
+              <button class="btn sm" onpointerdown="ptz('zoom_in')" onpointerup="ptz('stop')">Zoom +</button>
+              <button class="btn sm" onpointerdown="ptz('zoom_out')" onpointerup="ptz('stop')">Zoom −</button>
+              <button class="btn sm" onclick="ptz('home')">⌂ Home</button>
+            </div>
+            <div style="display:flex;gap:5px;justify-content:center;flex-wrap:wrap;margin-top:10px">
+              <button class="btn sm" onclick="ptz('preset_goto',1)">P1</button>
+              <button class="btn sm" onclick="ptz('preset_goto',2)">P2</button>
+              <button class="btn sm" onclick="ptz('preset_goto',3)">P3</button>
+              <button class="btn sm" onclick="ptz('preset_goto',4)">P4</button>
+              <button class="btn sm" onclick="ptz('preset_goto',5)">P5</button>
+              <button class="btn sm" onclick="ptz('preset_goto',6)">P6</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span data-i18n="rem_diag">🔎 Quét SADP &amp; Cổng LAN (chạy qua PC)</span>
+              <button class="btn sm primary" onclick="remoteSadpScan()" data-i18n="rem_sadp_btn">Quét SADP LAN</button>
+            </div>
+            <div style="display:flex;gap:6px;margin-bottom:10px">
+              <input id="rem-scan-ip" placeholder="Nhập IP camera/NVR trong LAN (VD: 192.168.1.64)" />
+              <button class="btn sm" onclick="remotePortScan()">Port</button>
+              <button class="btn sm" onclick="remotePing()">Ping</button>
+            </div>
+            <pre id="rem-diag-out" style="margin:0;padding:10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border);font-size:11.5px;max-height:210px;overflow:auto;white-space:pre-wrap">Sẵn sàng gửi lệnh chẩn đoán về CCTV Manager PC...</pre>
+          </div>
+        </div>
+
+        <!-- Recent Events -->
+        <div class="card">
+          <div class="card-title"><span data-i18n="rem_events">🔔 Sự kiện &amp; Cảnh báo gần nhất</span></div>
+          <div id="rem-events-list" style="font-size:13px;color:var(--muted)">—</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== TAB 3: DOWNLOADS & SETUP GUIDE ===================== -->
+    <section id="sec-downloads" class="hidden">
+      <div class="card">
+        <div class="card-title">
+          <span data-i18n="dl_title">Tải bộ cài CCTV Manager (Miễn phí · Mã nguồn mở GNU GPLv3)</span>
+          <a class="badge info" href="https://github.com/duyhien94k/CCTV-Manager" target="_blank" rel="noopener">GitHub Repo ↗</a>
+        </div>
+        <div class="grid3">
+          <div class="kpi">
+            <div class="kpi-label">Windows 10 / 11 (x64)</div>
+            <div style="font-weight:800;font-size:15px;margin:6px 0">CCTV Manager Setup (.exe)</div>
+            <div class="kpi-sub" style="margin-bottom:10px" data-i18n="dl_win_desc">Lõi Tauri v2 + Rust siêu nhẹ (~5MB), Live Wall 1–64 kênh, GPU H.265/mpv, SADP Tools, tùy chọn AI Cục bộ.</div>
+            <a class="btn primary sm" href="https://github.com/duyhien94k/CCTV-Manager/releases/latest" target="_blank" rel="noopener" data-i18n="dl_btn">⬇ Tải từ GitHub Releases</a>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Android 7.0+ (APK Native)</div>
+            <div style="font-weight:800;font-size:15px;margin:6px 0">CCTV Manager Android (.apk)</div>
+            <div class="kpi-sub" style="margin-bottom:10px" data-i18n="dl_and_desc">Động cơ quét SADP / DHIP / ONVIF Multicast chạy trực tiếp trên Wi-Fi công trình, không cần máy tính!</div>
+            <a class="btn primary sm" href="https://github.com/duyhien94k/CCTV-Manager/releases/latest" target="_blank" rel="noopener" data-i18n="dl_btn">⬇ Tải từ GitHub Releases</a>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Linux &amp; macOS</div>
+            <div style="font-weight:800;font-size:15px;margin:6px 0">Cross-Platform Builds</div>
+            <div class="kpi-sub" style="margin-bottom:10px" data-i18n="dl_other_desc">Bản biên dịch tự động qua GitHub Actions cho Ubuntu Linux (x64) &amp; Apple Silicon macOS (arm64).</div>
+            <a class="btn sm" href="https://github.com/duyhien94k/CCTV-Manager/releases" target="_blank" rel="noopener">Xem tất cả phiên bản ↗</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-title" data-i18n="guide_pwa_title">📱 Cài PWA này lên màn hình chính (dùng Offline)</div>
+          <div class="alert" style="margin-bottom:8px">
+            <strong>iPhone / iPad (Safari):</strong><br/>
+            1. Mở trang này bằng <b>Safari</b>.<br/>
+            2. Bấm nút <b>Chia sẻ (Share ↑)</b> → chọn <b>Thêm vào MH chính (Add to Home Screen)</b>.<br/>
+            3. Mở icon <b>CCTV Manager</b> ngoài màn hình — toàn bộ Bộ công cụ KTV chạy không cần 4G/Wi-Fi!
+          </div>
+          <div class="alert">
+            <strong>Android (Chrome / Edge):</strong><br/>
+            Bấm nút <b>+ Cài App</b> ở góc trên cùng hoặc menu <code>⋮ → Cài đặt ứng dụng</code>.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title" data-i18n="guide_tunnel_title">🌐 Xem Camera từ xa qua HTTPS Tunnel (3 bước)</div>
+          <div class="alert" style="line-height:1.65">
+            1. Mở <b>CCTV Manager</b> trên máy tính → bật <b>Web App (:8088)</b> và đặt <b>Mã PIN</b> bảo mật.<br/>
+            2. Chạy Cloudflare Quick Tunnel (miễn phí, không cần mở port modem):<br/>
+            <code>cloudflared tunnel --url http://127.0.0.1:8088</code><br/>
+            3. Copy đường dẫn <code>https://...trycloudflare.com</code> dán vào tab <b>Kết nối Từ xa</b> ở trên (hoặc dùng <b>Tailscale Serve HTTPS</b> nếu muốn mạng VPN riêng tư tuyệt đối).
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div class="card-title">💾 Sao lưu / Khôi phục cấu hình PWA (chống mất dữ liệu trên iOS Safari)</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn primary sm" onclick="exportPwaBackup()">⬇ Xuất file JSON</button>
+          <label class="btn sm" style="cursor:pointer">⬆ Nhập file JSON<input type="file" accept=".json,application/json" style="display:none" onchange="importPwaBackup(event)" /></label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="bottom-btn active" data-tab="toolkit" onclick="switchTab('toolkit')"><span style="font-size:18px">🛠</span><span data-i18n="b_toolkit">Công cụ KTV</span></button>
+    <button class="bottom-btn" data-tab="remote" onclick="switchTab('remote')"><span style="font-size:18px">📡</span><span data-i18n="b_remote">Xem Từ xa</span></button>
+    <button class="bottom-btn" data-tab="downloads" onclick="switchTab('downloads')"><span style="font-size:18px">⬇</span><span data-i18n="b_dl">Tải App</span></button>
+  </nav>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    /* ================ I18N (AUTO / VI / EN) ================ */
+    const I18N = {
+      vi: {
+        subtitle: 'Bộ Công cụ KTV Offline & Giám sát Từ xa HTTPS',
+        mode_offline: 'KTV Offline', mode_online: 'Đã kết nối PC',
+        install_pwa: '+ Cài App',
+        tab_toolkit: 'Bộ Công cụ KTV (Offline)', tab_remote: 'Kết nối Từ xa (Live & PTZ)', tab_downloads: 'Tải App & Hướng dẫn',
+        b_toolkit: 'Công cụ KTV', b_remote: 'Xem Từ xa', b_dl: 'Tải App',
+        tool_hdd: '💾 Ổ cứng & Băng thông', tool_poe: '⚡ PoE & Sụt áp', tool_dori: '🔭 Góc kính FOV & DORI',
+        tool_handover: '📋 Biên bản A4 & Checklist', tool_rtsp: '🔌 Bảng tra RTSP / Port',
+        works_offline: 'Hoạt động 100% Offline',
+        hdd_title: 'Tính dung lượng Ổ cứng & Băng thông Camera',
+        hdd_cams: 'Số lượng Camera', hdd_preset: 'Độ phân giải (Preset nhanh)', hdd_bitrate: 'Bitrate thực tế / cam (kbps)',
+        hdd_codec: 'Chuẩn nén Video', hdd_hours: 'Số giờ ghi / ngày', hdd_days: 'Số ngày lưu trữ',
+        hdd_total: 'Tổng dung lượng cần', hdd_rec: 'Đề xuất ổ cứng (+15%)', hdd_rec_sub: 'WD Purple / Seagate SkyHawk',
+        hdd_bw: 'Tổng băng thông vào NVR', hdd_per_day: 'Dung lượng / ngày',
+        poe_title: 'Tính ngân sách PoE & Sụt áp Dây nguồn (12V / 48V)',
+        poe_mode: 'Loại nguồn cấp', poe_cams: 'Số lượng Camera', poe_watt: 'Công suất mỗi Camera (W)',
+        poe_dist: 'Chiều dài dây xa nhất (m)', poe_wire: 'Tiết diện / Loại cáp', poe_mat: 'Chất liệu lõi dây',
+        poe_budget: 'Tổng công suất (+25%)', poe_vdrop: 'Sụt áp trên dây', poe_vend: 'Điện áp cuối dây', poe_status: 'Đánh giá thi công',
+        dori_title: 'Tính Góc mở Ống kính (FOV) & Chuẩn IEC 62676-4 DORI',
+        dori_focal: 'Tiêu cự ống kính (mm)', dori_sensor: 'Kích thước cảm biến', dori_res: 'Độ phân giải ngang (px)',
+        dori_d: 'Phát hiện có người', dori_r: 'Nhận ra người quen / biển số', dori_i: 'Nhận diện rõ khuôn mặt',
+        ho_title: 'Biên bản Nghiệm thu Công trình A4 & Checklist 10 Hạng mục', ho_print: '🖨 In / Xuất PDF A4',
+        ho_project: 'Tên công trình / Khách hàng', ho_date: 'Ngày bàn giao', ho_addr: 'Địa chỉ lắp đặt',
+        ho_tech: 'Kỹ thuật viên phụ trách', ho_spec: 'Cấu hình thiết bị (NVR / Cam / HDD / Switch)',
+        ho_note: 'Ghi chú & Bàn giao tài khoản', ho_checklist: 'Checklist 10 hạng mục nghiệm thu thực địa:',
+        ho_sign_cust: 'ĐẠI DIỆN CHỦ ĐẦU TƯ', ho_sign_tech: 'KỸ THUẬT VIÊN BÀN GIAO',
+        rtsp_title: 'Bảng tra nhanh URL RTSP & Cổng mặc định Đa hãng',
+        rem_title: 'Kết nối từ xa tới CCTV Manager PC (HTTPS Tunnel)', rem_disconnected: 'Chưa kết nối',
+        rem_url_lbl: 'Địa chỉ Server HTTPS (Cloudflare Tunnel / Tailscale HTTPS / Tên miền SSL)',
+        rem_pin_lbl: 'Mã PIN Web App (nếu có)', rem_connect: '🔗 Kết nối Server', rem_disconnect: 'Ngắt kết nối',
+        rem_live: 'Giám sát Trực tiếp', rem_snap: '📷 Chụp ảnh', rem_diag: '🔎 Quét SADP & Cổng LAN (qua PC)',
+        rem_sadp_btn: 'Quét SADP LAN', rem_events: '🔔 Sự kiện & Cảnh báo gần nhất',
+        dl_title: 'Tải bộ cài CCTV Manager (Miễn phí · GNU GPLv3)', dl_btn: '⬇ Tải từ GitHub Releases',
+        dl_win_desc: 'Lõi Tauri v2 + Rust siêu nhẹ (~5MB), Live Wall 1–64 kênh, GPU H.265/mpv, SADP Tools, tùy chọn AI Cục bộ.',
+        dl_and_desc: 'Động cơ quét SADP / DHIP / ONVIF Multicast chạy trực tiếp trên Wi-Fi công trình, không cần máy tính!',
+        dl_other_desc: 'Bản biên dịch tự động qua GitHub Actions cho Ubuntu Linux (x64) & Apple Silicon macOS (arm64).',
+        guide_pwa_title: '📱 Cài PWA này lên màn hình chính (dùng Offline)',
+        guide_tunnel_title: '🌐 Xem Camera từ xa qua HTTPS Tunnel (3 bước)'
+      },
+      en: {
+        subtitle: '100% Offline CCTV Field Toolkit & HTTPS Remote Client',
+        mode_offline: 'Offline Toolkit', mode_online: 'PC Connected',
+        install_pwa: '+ Install App',
+        tab_toolkit: 'Field Toolkit (Offline)', tab_remote: 'Remote Live & PTZ', tab_downloads: 'Downloads & Setup',
+        b_toolkit: 'Field Tools', b_remote: 'Remote Live', b_dl: 'Downloads',
+        tool_hdd: '💾 HDD & Bandwidth', tool_poe: '⚡ PoE & Voltage Drop', tool_dori: '🔭 FOV & DORI',
+        tool_handover: '📋 A4 Handover & Checklist', tool_rtsp: '🔌 RTSP / Ports',
+        works_offline: '100% Offline Ready',
+        hdd_title: 'CCTV Storage (HDD) & Bandwidth Calculator',
+        hdd_cams: 'Camera Count', hdd_preset: 'Resolution Preset', hdd_bitrate: 'Actual Bitrate / cam (kbps)',
+        hdd_codec: 'Video Codec', hdd_hours: 'Recording Hours / day', hdd_days: 'Retention Days',
+        hdd_total: 'Total Storage Needed', hdd_rec: 'Recommended HDD (+15%)', hdd_rec_sub: 'WD Purple / Seagate SkyHawk',
+        hdd_bw: 'Total Incoming Bandwidth', hdd_per_day: 'Storage / Day',
+        poe_title: 'PoE Power Budget & 12V/48V Cable Voltage Drop',
+        poe_mode: 'Power Supply Type', poe_cams: 'Camera Count', poe_watt: 'Power per Camera (W)',
+        poe_dist: 'Max Cable Distance (m)', poe_wire: 'Cable Gauge / Type', poe_mat: 'Conductor Material',
+        poe_budget: 'Total Power (+25%)', poe_vdrop: 'Cable Voltage Drop', poe_vend: 'Voltage at Camera', poe_status: 'Install Verdict',
+        dori_title: 'Lens Field of View (FOV) & IEC 62676-4 DORI',
+        dori_focal: 'Focal Length (mm)', dori_sensor: 'Sensor Format', dori_res: 'Horizontal Resolution (px)',
+        dori_d: 'Detect human presence', dori_r: 'Recognize person / plate', dori_i: 'Identify face clearly',
+        ho_title: 'A4 Site Handover Report & 10-Item Checklist', ho_print: '🖨 Print / Save PDF A4',
+        ho_project: 'Project / Client Name', ho_date: 'Handover Date', ho_addr: 'Site Address',
+        ho_tech: 'Lead Technician', ho_spec: 'Equipment Summary (NVR / Cams / HDD / PoE)',
+        ho_note: 'Handover Notes', ho_checklist: '10-Item Field Commissioning Checklist:',
+        ho_sign_cust: 'CLIENT REPRESENTATIVE', ho_sign_tech: 'COMMISSIONING TECHNICIAN',
+        rtsp_title: 'Multi-Vendor RTSP URL & Default Port Cheat Sheet',
+        rem_title: 'Connect Remotely to CCTV Manager PC (HTTPS Tunnel)', rem_disconnected: 'Disconnected',
+        rem_url_lbl: 'HTTPS Server URL (Cloudflare Tunnel / Tailscale HTTPS / SSL Domain)',
+        rem_pin_lbl: 'Web App PIN (optional)', rem_connect: '🔗 Connect Server', rem_disconnect: 'Disconnect',
+        rem_live: 'Live Monitor', rem_snap: '📷 Snapshot', rem_diag: '🔎 Remote SADP & Port Scan (via PC)',
+        rem_sadp_btn: 'Scan LAN SADP', rem_events: '🔔 Recent Events & Alerts',
+        dl_title: 'Download CCTV Manager (Free · Open Source GNU GPLv3)', dl_btn: '⬇ GitHub Releases',
+        dl_win_desc: 'Ultra-light Tauri v2 + Rust (~5MB), 1–64 CH Live Wall, Multi-GPU H.265/mpv, SADP Tools, opt-in Local AI.',
+        dl_and_desc: 'Native Kotlin Android SADP/DHIP/ONVIF Multicast scanner right on site Wi-Fi without needing a PC!',
+        dl_other_desc: 'Automated CI builds via GitHub Actions for Ubuntu Linux (x64) & Apple Silicon macOS (arm64).',
+        guide_pwa_title: '📱 Install this PWA to Home Screen (Offline)',
+        guide_tunnel_title: '🌐 Remote Viewing over HTTPS Tunnel (3 Steps)'
+      }
+    };
+
+    const CHECKLIST_ITEMS = {
+      vi: [
+        'Cố định chân đế camera chắc chắn, đi dây trong ống ghen / hộp kỹ thuật chống nước.',
+        'Đo điện áp cuối đường dây đạt ngưỡng an toàn (12V ≥ 10.8V, PoE 48V ≥ 42V).',
+        'Đặt IP tĩnh cho đầu thu NVR và tất cả camera, tránh xung đột DHCP.',
+        'Đổi mật khẩu quản trị mạnh, tắt UPnP không cần thiết & bật mã hóa luồng.',
+        'Kiểm tra góc nhìn ban ngày và hồng ngoại/ColorVu ban đêm không bị lóa.',
+        'Kiểm tra ổ cứng đã Format, chế độ ghi đè vòng lặp (Overwrite) và trạng thái S.M.A.R.T.',
+        'Đồng bộ ngày giờ chuẩn NTP (GMT+7) trên toàn bộ đầu thu & camera.',
+        'Kiểm tra tính năng PTZ, Preset, âm thanh 2 chiều và cảnh báo chuyển động/AI.',
+        'Cài đặt & kiểm thử xem từ xa trên điện thoại / máy tính CCTV Manager của chủ đầu tư.',
+        'Bàn giao sơ đồ IP, hướng dẫn sử dụng và phiếu bảo hành cho khách hàng.'
+      ],
+      en: [
+        'Camera brackets secured, weatherproof junction boxes & conduits sealed.',
+        'Voltage at farthest camera verified within tolerance (12V ≥ 10.8V, PoE ≥ 42V).',
+        'Static IPs assigned to NVR and all cameras with zero DHCP conflicts.',
+        'Strong admin passwords configured; unnecessary UPnP disabled.',
+        'Daytime FOV and nighttime IR / ColorVu verified free of glare.',
+        'HDD formatted, loop overwrite enabled, S.M.A.R.T health verified.',
+        'NTP time sync configured consistently across NVR and all cameras.',
+        'PTZ, Presets, 2-way audio, and motion/AI alerts tested.',
+        'Remote viewing tested on client mobile & CCTV Manager desktop.',
+        'IP map, user guide, and warranty handed over to client.'
+      ]
+    };
+
+    const RTSP_ROWS = [
+      { brand: 'Hikvision / HiLook / EZVIZ', ports: '80 / 554 / 8000', main: 'rtsp://admin:PASS@IP:554/Streaming/Channels/101', sub: 'rtsp://admin:PASS@IP:554/Streaming/Channels/102' },
+      { brand: 'Dahua / KBVision / IMOU', ports: '80 / 554 / 37777', main: 'rtsp://admin:PASS@IP:554/cam/realmonitor?channel=1&subtype=0', sub: 'rtsp://admin:PASS@IP:554/cam/realmonitor?channel=1&subtype=1' },
+      { brand: 'TP-Link Tapo (Camera Account)', ports: '554 / 2020 (ONVIF)', main: 'rtsp://user:PASS@IP:554/stream1', sub: 'rtsp://user:PASS@IP:554/stream2' },
+      { brand: 'Uniview (UNV)', ports: '80 / 554', main: 'rtsp://admin:PASS@IP:554/unicast/c1/s0/live', sub: 'rtsp://admin:PASS@IP:554/unicast/c1/s1/live' },
+      { brand: 'XMEye / iCSee / DVRIP', ports: '554 / 34567', main: 'rtsp://admin:PASS@IP:554/user=admin&password=PASS&channel=1&stream=0.sdp', sub: 'dvrip://admin:PASS@IP:34567?channel=0&subtype=1' },
+      { brand: 'Danale / Zesic / Hi3510 / CamHi', ports: '80 / 554', main: 'rtsp://admin:PASS@IP:554/11', sub: 'rtsp://admin:PASS@IP:554/12' },
+      { brand: 'Vantech / J-Tech / ZOSI', ports: '80 / 554 / 8080', main: 'rtsp://admin:PASS@IP:554/live/ch00_0', sub: 'rtsp://admin:PASS@IP:554/live/ch00_1' },
+      { brand: 'Reolink', ports: '80 / 554 / 9000', main: 'rtsp://admin:PASS@IP:554/h264Preview_01_main', sub: 'rtsp://admin:PASS@IP:554/h264Preview_01_sub' },
+      { brand: 'Tiandy', ports: '80 / 554 / 3000', main: 'rtsp://admin:PASS@IP:554/1/1', sub: 'rtsp://admin:PASS@IP:554/1/2' },
+      { brand: 'Axis / ONVIF Standard', ports: '80 / 554 / 8899', main: 'rtsp://user:PASS@IP:554/axis-media/media.amp', sub: 'onvif://user:PASS@IP:80' }
+    ];
+
+    let langPref = localStorage.getItem('pwa_lang') || 'auto';
+    let themePref = localStorage.getItem('pwa_theme') || 'auto';
+    function activeLang() {
+      if (langPref === 'vi' || langPref === 'en') return langPref;
+      return (navigator.language || 'vi').toLowerCase().startsWith('vi') ? 'vi' : 'en';
+    }
+    function applyLang() {
+      const l = activeLang();
+      document.documentElement.lang = l;
+      document.getElementById('btn-lang').textContent = langPref === 'auto' ? 'Auto' : langPref.toUpperCase();
+      document.querySelectorAll('[data-i18n]').forEach((el) => {
+        const k = el.getAttribute('data-i18n');
+        if (I18N[l][k]) el.textContent = I18N[l][k];
+      });
+      renderChecklist();
+      calcHdd(); calcPoe(); calcDori();
+    }
+    function applyTheme() {
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const isDark = themePref === 'dark' || (themePref === 'auto' && prefersDark);
+      document.documentElement.classList.toggle('dark', isDark);
+      document.getElementById('brand-logo').src = isDark ? './icon-dark.png' : './icon-light.png';
+      document.getElementById('meta-theme-color').content = isDark ? '#080d18' : '#2563eb';
+      document.getElementById('btn-theme').textContent = themePref === 'auto' ? '◐' : (isDark ? '☾' : '☀');
+    }
+    document.getElementById('btn-lang').onclick = () => {
+      langPref = langPref === 'auto' ? 'vi' : (langPref === 'vi' ? 'en' : 'auto');
+      localStorage.setItem('pwa_lang', langPref);
+      applyLang();
+    };
+    document.getElementById('btn-theme').onclick = () => {
+      themePref = themePref === 'auto' ? 'dark' : (themePref === 'dark' ? 'light' : 'auto');
+      localStorage.setItem('pwa_theme', themePref);
+      applyTheme();
+    };
+    if (window.matchMedia) {
+      window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (themePref === 'auto') applyTheme(); });
+    }
+
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(window.__toastT);
+      window.__toastT = setTimeout(() => t.classList.remove('show'), 2600);
+    }
+
+    /* ================ NAVIGATION ================ */
+    function switchTab(tab) {
+      ['toolkit', 'remote', 'downloads'].forEach((id) => {
+        document.getElementById('sec-' + id).classList.toggle('hidden', id !== tab);
+      });
+      document.querySelectorAll('[data-tab]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-tab') === tab);
+      });
+    }
+    function switchTool(tool) {
+      ['hdd', 'poe', 'dori', 'handover', 'rtsp'].forEach((id) => {
+        document.getElementById('tool-' + id).classList.toggle('hidden', id !== tool);
+      });
+      document.querySelectorAll('[data-tool]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-tool') === tool);
+      });
+    }
+
+    /* ================ TOOL 1: HDD & BANDWIDTH ================ */
+    function applyHddPreset() {
+      document.getElementById('hdd-bitrate').value = document.getElementById('hdd-preset').value;
+      calcHdd();
+    }
+    function calcHdd() {
+      const cams = Math.max(1, Number(document.getElementById('hdd-cams').value) || 1);
+      const kbps = Math.max(64, Number(document.getElementById('hdd-bitrate').value) || 2048);
+      const factor = Number(document.getElementById('hdd-codec').value) || 0.58;
+      const hours = Math.min(24, Math.max(1, Number(document.getElementById('hdd-hours').value) || 24));
+      const days = Math.max(1, Number(document.getElementById('hdd-days').value) || 30);
+
+      const effKbps = kbps * factor;
+      const totalMbps = (effKbps * cams) / 1000;
+      const gbPerDay = (effKbps * 3600 * hours * cams) / (8 * 1024 * 1024);
+      const totalGb = gbPerDay * days;
+      const totalTb = totalGb / 1024;
+      const recTb = totalTb * 1.15;
+      const sizes = [1, 2, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32, 48, 64];
+      const pick = sizes.find((s) => s >= recTb) || Math.ceil(recTb);
+
+      document.getElementById('res-hdd-tb').textContent = totalTb.toFixed(2) + ' TB';
+      document.getElementById('res-hdd-gb').textContent = Math.round(totalGb).toLocaleString() + ' GB';
+      document.getElementById('res-hdd-rec').textContent = pick + ' TB';
+      document.getElementById('res-hdd-bw').textContent = totalMbps.toFixed(1) + ' Mbps';
+      document.getElementById('res-hdd-net').textContent = totalMbps > 80 ? 'Khuyên dùng Switch Gigabit 1000M' : 'Switch 100M/1000M đều đáp ứng';
+      document.getElementById('res-hdd-day').textContent = gbPerDay.toFixed(1) + ' GB';
+      document.getElementById('res-hdd-per-cam').textContent = (gbPerDay / cams).toFixed(1) + ' GB / cam';
+    }
+
+    /* ================ TOOL 2: POE & VOLTAGE DROP ================ */
+    function calcPoe() {
+      const v = Number(document.getElementById('poe-volt').value) || 48;
+      const cams = Math.max(1, Number(document.getElementById('poe-cams').value) || 1);
+      const w = Math.max(1, Number(document.getElementById('poe-watt').value) || 8);
+      const dist = Math.max(1, Number(document.getElementById('poe-dist').value) || 50);
+      const area = Number(document.getElementById('poe-wire').value) || 0.26;
+      const rho = Number(document.getElementById('poe-mat').value) || 0.0175;
+
+      const totalW = cams * w * 1.25;
+      const current = w / v;
+      // 2-way cable resistance R = 2 * rho * L / A
+      const rLoop = (2 * rho * dist) / area;
+      const vDrop = current * rLoop;
+      const vEnd = Math.max(0, v - vDrop);
+      const dropPct = (vDrop / v) * 100;
+      const minSafe = v === 12 ? 10.8 : (v === 24 ? 21.6 : 42.0);
+      const ok = vEnd >= minSafe && (v !== 48 || dist <= 100);
+
+      document.getElementById('res-poe-w').textContent = Math.ceil(totalW) + ' W';
+      document.getElementById('res-poe-sw').textContent = cams + ' cam × ' + w + 'W (+25% dư)';
+      document.getElementById('res-poe-drop').textContent = vDrop.toFixed(2) + ' V';
+      document.getElementById('res-poe-pct').textContent = dropPct.toFixed(1) + '% sụt áp';
+      document.getElementById('res-poe-end').textContent = vEnd.toFixed(2) + ' V';
+      document.getElementById('res-poe-amp').textContent = 'Dòng tải: ' + current.toFixed(2) + ' A / cam';
+      const b = document.getElementById('res-poe-badge');
+      b.innerHTML = ok
+        ? '<span class="badge ok">✓ ĐẠT CHUẨN</span>'
+        : '<span class="badge danger">✕ SỤT ÁP / QUÁ XA</span>';
+      document.getElementById('res-poe-tip').textContent = ok
+        ? (v === 48 ? 'Ổn định PoE 802.3af/at' : 'Đủ điện áp bật hồng ngoại ban đêm')
+        : (v === 48 && dist > 100 ? 'Vượt 100m chuẩn Ethernet — bật Extend hoặc thêm Repeater/Quang' : 'Tăng tiết diện dây hoặc đặt nguồn gần camera hơn!');
+    }
+
+    /* ================ TOOL 3: FOV & DORI ================ */
+    function calcDori() {
+      const f = Number(document.getElementById('dori-focal').value) || 2.8;
+      const [sw, sh] = (document.getElementById('dori-sensor').value || '5.18,3.89').split(',').map(Number);
+      const px = Number(document.getElementById('dori-res').value) || 2560;
+      const hfovRad = 2 * Math.atan(sw / (2 * f));
+      const vfovRad = 2 * Math.atan(sh / (2 * f));
+      const hfov = (hfovRad * 180) / Math.PI;
+      const vfov = (vfovRad * 180) / Math.PI;
+      const w10 = 2 * 10 * Math.tan(hfovRad / 2);
+      // IEC 62676-4: width = px / ppm; distance = width / (2 * tan(hfov/2))
+      const distAt = (ppm) => (px / ppm) / (2 * Math.tan(hfovRad / 2));
+
+      document.getElementById('res-fov').textContent = Math.round(hfov) + '° × ' + Math.round(vfov) + '°';
+      document.getElementById('res-w10').textContent = 'Rộng tại 10m: ' + w10.toFixed(1) + ' m';
+      document.getElementById('res-d').textContent = distAt(25).toFixed(1) + ' m';
+      document.getElementById('res-r').textContent = distAt(125).toFixed(1) + ' m';
+      document.getElementById('res-i').textContent = distAt(250).toFixed(1) + ' m';
+    }
+
+    /* ================ TOOL 4: HANDOVER & CHECKLIST ================ */
+    function loadHandover() {
+      const saved = JSON.parse(localStorage.getItem('pwa_handover') || '{}');
+      ['project', 'date', 'addr', 'tech', 'spec', 'note'].forEach((k) => {
+        const el = document.getElementById('ho-' + k);
+        if (el) el.value = saved[k] || (k === 'date' ? new Date().toISOString().slice(0, 10) : '');
+      });
+    }
+    function saveHandover() {
+      const saved = JSON.parse(localStorage.getItem('pwa_handover') || '{}');
+      ['project', 'date', 'addr', 'tech', 'spec', 'note'].forEach((k) => {
+        saved[k] = document.getElementById('ho-' + k).value;
+      });
+      localStorage.setItem('pwa_handover', JSON.stringify(saved));
+    }
+    function renderChecklist() {
+      const l = activeLang();
+      const checks = JSON.parse(localStorage.getItem('pwa_checks') || '{}');
+      const host = document.getElementById('ho-checks');
+      host.innerHTML = CHECKLIST_ITEMS[l].map((txt, idx) => `
+        <label class="check-row">
+          <input type="checkbox" ${checks[idx] ? 'checked' : ''} onchange="toggleCheck(${idx}, this.checked)" />
+          <span><strong>#${idx + 1}.</strong> ${txt}</span>
+        </label>
+      `).join('');
+    }
+    function toggleCheck(idx, val) {
+      const checks = JSON.parse(localStorage.getItem('pwa_checks') || '{}');
+      checks[idx] = val;
+      localStorage.setItem('pwa_checks', JSON.stringify(checks));
+    }
+
+    /* ================ TOOL 5: RTSP TABLE ================ */
+    function renderRtsp() {
+      document.getElementById('rtsp-tbody').innerHTML = RTSP_ROWS.map((r, i) => `
+        <tr>
+          <td><strong>${r.brand}</strong></td>
+          <td><code>${r.ports}</code></td>
+          <td><code>${r.main}</code></td>
+          <td><code>${r.sub}</code></td>
+          <td><button class="btn sm" onclick="copyText('${r.main.replace(/'/g, "\\'")}')">Copy</button></td>
+        </tr>
+      `).join('');
+    }
+    function copyText(txt) {
+      navigator.clipboard?.writeText(txt).then(() => toast('Đã sao chép URL RTSP!')).catch(() => toast(txt));
+    }
+
+    /* ================ REMOTE HTTPS CLIENT ================ */
+    let remoteBase = localStorage.getItem('pwa_remote_url') || '';
+    let remotePin = localStorage.getItem('pwa_remote_pin') || '';
+    let remoteToken = sessionStorage.getItem('pwa_remote_token') || '';
+    let remoteRole = sessionStorage.getItem('pwa_remote_role') || 'viewer';
+    let remoteCams = [];
+    let selectedCamId = null;
+    let activePcs = [];
+    let snapTimers = [];
+
+    function authHeaders(extra = {}) {
+      const h = { ...extra };
+      if (remoteToken) h['Authorization'] = 'Bearer ' + remoteToken;
+      else if (remotePin) h['X-Access-Pin'] = remotePin;
+      return h;
+    }
+    function apiUrl(path) {
+      return remoteBase + path;
+    }
+    function cleanupStreams() {
+      activePcs.forEach((pc) => { try { pc.close(); } catch {} });
+      activePcs = [];
+      snapTimers.forEach((t) => clearInterval(t));
+      snapTimers = [];
+    }
+    function setConnectedUi(connected, count) {
+      const dot = document.getElementById('conn-dot');
+      const lbl = document.getElementById('conn-label');
+      const badge = document.getElementById('rem-status-badge');
+      dot.classList.toggle('offline', !connected);
+      lbl.textContent = connected ? I18N[activeLang()].mode_online + ' (' + count + ')' : I18N[activeLang()].mode_offline;
+      badge.className = 'badge ' + (connected ? 'ok' : 'warn');
+      badge.textContent = connected ? 'Online · ' + count + ' camera · ' + remoteRole.toUpperCase() : I18N[activeLang()].rem_disconnected;
+      document.getElementById('rem-workspace').classList.toggle('hidden', !connected);
+    }
+
+    async function connectRemote() {
+      const raw = document.getElementById('rem-url').value.trim().replace(/\/+$/, '');
+      const pin = document.getElementById('rem-pin').value.trim();
+      const mixedWarn = document.getElementById('rem-mixed-warn');
+      mixedWarn.classList.add('hidden');
+      if (!raw) { toast('Vui lòng nhập URL HTTPS của CCTV Manager PC'); return; }
+      if (location.protocol === 'https:' && raw.startsWith('http://')) {
+        mixedWarn.classList.remove('hidden');
+        toast('Trang HTTPS không thể gọi trực tiếp HTTP LAN — xem hướng dẫn bên dưới!');
+        return;
+      }
+      remoteBase = raw;
+      remotePin = pin;
+      localStorage.setItem('pwa_remote_url', remoteBase);
+      localStorage.removeItem('pwa_remote_pin');
+
+      try {
+        // Exchange PIN for session token (v2.1.4+ role separation; no ?pin= in URL)
+        const loginRes = await fetch(remoteBase + '/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        }).catch(() => null);
+        if (loginRes && loginRes.ok) {
+          const ld = await loginRes.json();
+          if (ld.token) {
+            remoteToken = ld.token;
+            remoteRole = ld.role || 'viewer';
+            sessionStorage.setItem('pwa_remote_token', remoteToken);
+            sessionStorage.setItem('pwa_remote_role', remoteRole);
+            remotePin = '';
+          }
+        } else if (loginRes && loginRes.status === 401) {
+          toast('Sai hoặc thiếu mã PIN truy cập Web App!');
+          return;
+        } else if (loginRes && loginRes.status === 429) {
+          toast('Nhập sai PIN quá nhiều lần. Vui lòng chờ 60 giây!');
+          return;
+        }
+
+        const res = await fetch(remoteBase + '/api/info', { headers: authHeaders() });
+        if (res.status === 401) { toast('Sai hoặc thiếu mã PIN truy cập Web App!'); return; }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        remoteCams = data.cameras || [];
+        document.getElementById('rem-cam-count').textContent = remoteCams.length;
+        selectedCamId = remoteCams[0]?.id || null;
+        setConnectedUi(true, remoteCams.length);
+        renderEvents(data.events || []);
+        reloadAllStreams();
+        toast('Đã kết nối ' + (data.app || 'CCTV Manager') + ' (' + remoteCams.length + ' cam, ' + remoteRole + ')');
+      } catch (err) {
+        setConnectedUi(false, 0);
+        document.getElementById('rem-hint').textContent = 'Lỗi kết nối: ' + err.message;
+        toast('Không kết nối được tới Server HTTPS!');
+      }
+    }
+
+    function disconnectRemote() {
+      cleanupStreams();
+      remoteCams = [];
+      selectedCamId = null;
+      setConnectedUi(false, 0);
+      toast('Đã ngắt kết nối Server');
+    }
+
+    function applyGrid() {
+      const g = document.getElementById('rem-grid').value;
+      const el = document.getElementById('cam-grid');
+      el.className = 'cam-grid ' + g;
+    }
+
+    function selectCam(id) {
+      selectedCamId = id;
+      const cam = remoteCams.find((c) => c.id === id);
+      document.getElementById('ptz-cam-name').textContent = cam ? cam.name : '—';
+      document.querySelectorAll('.cam-tile').forEach((t) => {
+        t.classList.toggle('selected', t.dataset.camId === id);
+      });
+    }
+
+    function reloadAllStreams() {
+      cleanupStreams();
+      const grid = document.getElementById('cam-grid');
+      const q = document.getElementById('rem-quality').value;
+      const mode = document.getElementById('rem-mode').value;
+      grid.innerHTML = '';
+      remoteCams.forEach((cam) => {
+        const tile = document.createElement('div');
+        tile.className = 'cam-tile' + (cam.id === selectedCamId ? ' selected' : '');
+        tile.dataset.camId = cam.id;
+        tile.onclick = () => selectCam(cam.id);
+
+        const label = document.createElement('div');
+        label.className = 'cam-label';
+        const nameChip = document.createElement('span');
+        nameChip.className = 'cam-chip';
+        nameChip.textContent = cam.name || '';
+        const modeChip = document.createElement('span');
+        modeChip.className = 'cam-chip';
+        modeChip.textContent = q.toUpperCase() + ' · ' + mode.toUpperCase();
+        label.append(nameChip, modeChip);
+
+        if (mode === 'snapshot') {
+          const img = document.createElement('img');
+          const refresh = () => { img.src = apiUrl('/api/frame.jpeg?id=' + encodeURIComponent(cam.id) + '&q=' + q + '&t=' + Date.now()); };
+          refresh();
+          snapTimers.push(setInterval(refresh, 1500));
+          tile.appendChild(img);
+        } else if (mode === 'mp4') {
+          const video = document.createElement('video');
+          video.autoplay = true; video.muted = true; video.playsInline = true; video.controls = false;
+          video.src = apiUrl('/api/stream.mp4?id=' + encodeURIComponent(cam.id) + '&q=' + q);
+          tile.appendChild(video);
+        } else {
+          const video = document.createElement('video');
+          video.autoplay = true; video.muted = true; video.playsInline = true;
+          tile.appendChild(video);
+          startWebRtc(cam.id, q, video);
+        }
+        tile.appendChild(label);
+        grid.appendChild(tile);
+      });
+      if (selectedCamId) selectCam(selectedCamId);
+    }
+
+    async function startWebRtc(camId, q, videoEl) {
+      try {
+        const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+        activePcs.push(pc);
+        pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+        pc.ontrack = (ev) => {
+          if (videoEl.srcObject !== ev.streams[0]) videoEl.srcObject = ev.streams[0];
+        };
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const res = await fetch(remoteBase + '/api/webrtc?id=' + encodeURIComponent(camId) + '&q=' + q, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/sdp' }),
+          body: offer.sdp
+        });
+        if (!res.ok) throw new Error('WebRTC HTTP ' + res.status);
+        const answerSdp = await res.text();
+        await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+      } catch {
+        // Auto fallback to fMP4 when WebRTC UDP is blocked by strict corporate NAT
+        videoEl.srcObject = null;
+        videoEl.src = apiUrl('/api/stream.mp4?id=' + encodeURIComponent(camId) + '&q=' + q);
+      }
+    }
+
+    async function ptz(action, preset) {
+      if (!selectedCamId) { toast('Chọn 1 camera trước khi điều khiển PTZ'); return; }
+      try {
+        const payload = { camera_id: selectedCamId, action, speed: 0.6 };
+        if (preset) payload.preset = preset;
+        const res = await fetch(remoteBase + '/api/ptz', {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify(payload)
+        });
+        const j = await res.json();
+        if (!res.ok || j.ok === false) toast('PTZ: ' + (j.error || 'Lỗi'));
+      } catch (e) { toast('PTZ lỗi: ' + e.message); }
+    }
+
+    function downloadSnapshot() {
+      if (!selectedCamId) return;
+      const q = document.getElementById('rem-quality').value;
+      window.open(apiUrl('/api/frame.jpeg?id=' + encodeURIComponent(selectedCamId) + '&q=' + q + '&t=' + Date.now()), '_blank');
+    }
+
+    async function remoteSadpScan() {
+      const out = document.getElementById('rem-diag-out');
+      out.textContent = 'Đang quét SADP / DHIP / ONVIF từ CCTV Manager PC...';
+      try {
+        const res = await fetch(remoteBase + '/api/field/sadp-scan', { headers: authHeaders() });
+        const j = await res.json();
+        if (!j.ok) { out.textContent = 'Lỗi: ' + (j.error || 'Unknown'); return; }
+        const list = j.devices || [];
+        out.textContent = list.length
+          ? list.map((d, i) => `${i + 1}. [${d.brand}] ${d.ip} | MAC: ${d.mac} | ${d.model} | ${d.activated ? 'Active' : 'Inactive'}`).join('\n')
+          : 'Không phát hiện thiết bị mới trong LAN.';
+      } catch (e) { out.textContent = 'Lỗi: ' + e.message; }
+    }
+
+    async function remotePortScan() {
+      const host = document.getElementById('rem-scan-ip').value.trim();
+      if (!host) { toast('Nhập IP cần quét cổng'); return; }
+      const out = document.getElementById('rem-diag-out');
+      out.textContent = 'Đang quét 11 cổng CCTV trên ' + host + '...';
+      try {
+        const res = await fetch(remoteBase + '/api/field/port-scan', {
+          method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ host })
+        });
+        const j = await res.json();
+        out.textContent = JSON.stringify(j.report || j, null, 2);
+      } catch (e) { out.textContent = 'Lỗi: ' + e.message; }
+    }
+
+    async function remotePing() {
+      const host = document.getElementById('rem-scan-ip').value.trim();
+      if (!host) { toast('Nhập IP cần Ping'); return; }
+      const out = document.getElementById('rem-diag-out');
+      out.textContent = 'Đang Ping ' + host + '...';
+      try {
+        const res = await fetch(remoteBase + '/api/field/ping', {
+          method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ host, count: 4 })
+        });
+        const j = await res.json();
+        out.textContent = JSON.stringify(j.report || j, null, 2);
+      } catch (e) { out.textContent = 'Lỗi: ' + e.message; }
+    }
+
+    function renderEvents(list) {
+      const el = document.getElementById('rem-events-list');
+      el.textContent = '';
+      if (!list.length) { el.textContent = 'Chưa có sự kiện nào.'; return; }
+      list.forEach((e) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'padding:8px 10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap';
+        const main = document.createElement('div');
+        const name = document.createElement('strong');
+        name.textContent = e.camera_name || 'Camera';
+        const badge = document.createElement('span');
+        badge.className = 'badge info';
+        badge.textContent = e.event_type || 'Event';
+        main.append(name, document.createTextNode(' · '), badge, document.createTextNode(' ' + (e.summary || '')));
+        const when = document.createElement('div');
+        when.style.cssText = 'font-size:11.5px;color:var(--muted)';
+        when.textContent = e.created_at || '';
+        row.append(main, when);
+        el.appendChild(row);
+      });
+    }
+
+    /* ================ PWA INSTALL & SERVICE WORKER ================ */
+    let deferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      document.getElementById('btn-install').classList.remove('hidden');
+    });
+    document.getElementById('btn-install').onclick = async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      document.getElementById('btn-install').classList.add('hidden');
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+
+    /* ================ INIT ================ */
+    applyTheme();
+    applyLang();
+    loadHandover();
+    renderRtsp();
+
+    // Auto-fill ?server=https://... from query params or saved localStorage
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('server')) {
+      remoteBase = qs.get('server');
+      switchTab('remote');
+    }
+    if (remoteBase) document.getElementById('rem-url').value = remoteBase;
+    if (remotePin) document.getElementById('rem-pin').value = remotePin;
+
+    function exportPwaBackup() {
+      const data = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('cctv')) data[k] = localStorage.getItem(k);
+      }
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `cctv-manager-pwa-backup-${new Date().toISOString().slice(0,10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast('Đã xuất file sao lưu JSON');
+    }
+    function importPwaBackup(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const obj = JSON.parse(String(reader.result || '{}'));
+          let n = 0;
+          Object.keys(obj).forEach(k => {
+            if (k.startsWith('cctv')) { localStorage.setItem(k, String(obj[k])); n++; }
+          });
+          toast(`Đã khôi phục ${n} mục — tải lại trang để áp dụng`);
+          setTimeout(() => location.reload(), 900);
+        } catch { toast('File JSON không hợp lệ'); }
+      };
+      reader.readAsText(file);
+    }
+  </script>
+</body>
+</html>

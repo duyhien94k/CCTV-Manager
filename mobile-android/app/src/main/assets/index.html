@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>CCTV Manager Android · KTV &amp; SADP</title>
+  <style>
+    :root {
+      --bg:#f3f7fd; --bg2:#eaf1fb; --header:#ffffff; --card:#ffffff; --item:#f4f8fd;
+      --border:#d9e5f5; --text:#1e293b; --muted:#64748b;
+      --gold:#2563eb; --gold-hi:#3b82f6; --gold-soft:#eff6ff; --gold-border:#bfdbfe;
+      --icon-ink:#2563eb; --icon-gold:#06b6d4;
+      --pri-text:#ffffff; --green:#059669; --green-soft:rgba(16,185,129,.12); --danger:#ef4444;
+    }
+    html.dark {
+      --bg:#080d18; --bg2:#0d1526; --header:#0c1425; --card:#101a30; --item:#13203b;
+      --border:#1e3156; --text:#e2e8f0; --muted:#94a3b8;
+      --gold:#38bdf8; --gold-hi:#2563eb; --gold-soft:#132242; --gold-border:#254073;
+      --icon-ink:#38bdf8; --icon-gold:#22d3ee;
+      --pri-text:#ffffff; --green:#34d399; --green-soft:rgba(52,211,153,.14); --danger:#f87171;
+    }
+    .logo-dark { display:none; }
+    .logo-light { display:block; }
+    html.dark .logo-dark { display:block; }
+    html.dark .logo-light { display:none; }
+    * { box-sizing:border-box; margin:0; padding:0; font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif; -webkit-tap-highlight-color:transparent; }
+    body { background:linear-gradient(180deg,var(--bg),var(--bg2)); color:var(--text); min-height:100vh; display:flex; flex-direction:column; padding-bottom:76px; }
+    header { position:sticky; top:0; z-index:20; background:var(--header); border-bottom:1px solid var(--border); padding:11px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .brand { display:flex; align-items:center; gap:9px; font-weight:700; font-size:14.5px; }
+    .sub { font-size:10px; color:var(--gold); font-weight:600; }
+    .wrap { padding:12px; display:flex; flex-direction:column; gap:12px; max-width:680px; width:100%; margin:0 auto; }
+    .tab-pane { display:none; flex-direction:column; gap:12px; }
+    .tab-pane.active { display:flex; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:14px; display:flex; flex-direction:column; gap:10px; box-shadow:0 2px 12px rgba(45,36,20,.045); }
+    h3 { font-size:13px; color:var(--gold); letter-spacing:.01em; display:flex; align-items:center; gap:7px; }
+    .ico { width:16px; height:16px; flex-shrink:0; display:inline-block; }
+    .ico-lg { width:20px; height:20px; flex-shrink:0; display:block; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+    input, select { background:var(--item); border:1px solid var(--border); color:var(--text); border-radius:10px; padding:9px 11px; font-size:13px; flex:1; min-width:110px; }
+    input:focus, select:focus { outline:none; border-color:var(--gold); }
+    button { background:linear-gradient(135deg,var(--gold-hi),var(--gold)); border:0; color:var(--pri-text); border-radius:10px; padding:9px 14px; font-size:12.5px; font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+    button.sec { background:var(--item); border:1px solid var(--border); color:var(--text); font-weight:600; }
+    button.soft { background:var(--gold-soft); border:1px solid var(--gold-border); color:var(--gold); }
+    .item { background:var(--item); border:1px solid var(--border); border-radius:12px; padding:11px; display:flex; flex-direction:column; gap:4px; font-size:12px; }
+    .item.sel { border-color:var(--gold); background:var(--gold-soft); }
+    .pill-ok { background:var(--green-soft); color:var(--green); padding:2px 7px; border-radius:99px; font-size:10px; font-weight:700; }
+    .pill-warn { background:var(--gold-soft); color:var(--gold); border:1px solid var(--gold-border); padding:2px 7px; border-radius:99px; font-size:10px; font-weight:700; }
+    .mono { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:var(--muted); white-space:pre-wrap; }
+    .bnav { position:fixed; bottom:0; left:0; right:0; z-index:30; display:grid; grid-template-columns:repeat(4,1fr); background:var(--header); border-top:1px solid var(--border); padding:6px 8px 10px; gap:4px; }
+    .bnav button { background:transparent; border:1px solid transparent; border-radius:12px; padding:7px 4px; font-size:11px; font-weight:700; color:var(--muted); display:flex; flex-direction:column; align-items:center; gap:3px; }
+    .bnav button.active { background:var(--gold-soft); border-color:var(--gold-border); color:var(--gold); }
+    .toast { position:fixed; bottom:74px; left:14px; right:14px; background:var(--card); color:var(--text); border:1.5px solid var(--gold); padding:10px 14px; border-radius:12px; font-size:12.5px; font-weight:600; display:none; z-index:99; box-shadow:0 8px 24px rgba(0,0,0,.22); }
+  </style>
+  <script src="cctv-shared.js"></script>
+</head>
+<body>
+  <!-- Unified Duotone Champagne Gold SVG Sprite (matching Desktop FluentIcons) -->
+  <svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+    <symbol id="ic-server" viewBox="0 0 24 24" fill="none">
+      <rect x="3.5" y="4.5" width="17" height="6.5" rx="2" stroke="var(--icon-ink)" stroke-width="1.8"/>
+      <rect x="3.5" y="13" width="17" height="6.5" rx="2" stroke="var(--icon-ink)" stroke-width="1.8"/>
+      <circle cx="7.5" cy="7.7" r="1.1" fill="var(--icon-gold)"/>
+      <circle cx="7.5" cy="16.2" r="1.1" fill="var(--icon-gold)"/>
+      <path d="M11 7.7h6M11 16.2h6" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-list" viewBox="0 0 24 24" fill="none">
+      <rect x="4" y="4" width="16" height="16" rx="2.5" stroke="var(--icon-ink)" stroke-width="1.8"/>
+      <path d="M8 9h8M8 12.5h8M8 16h5" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-sadp" viewBox="0 0 24 24" fill="none">
+      <circle cx="11" cy="11" r="6.5" stroke="var(--icon-ink)" stroke-width="1.8"/>
+      <path d="M15.8 15.8L20 20" stroke="var(--icon-gold)" stroke-width="2" stroke-linecap="round"/>
+      <path d="M11 7.5l1.1 2.4 2.4 1.1-2.4 1.1-1.1 2.4-1.1-2.4-2.4-1.1 2.4-1.1 1.1-2.4z" stroke="var(--icon-gold)" stroke-width="1.5" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-tools" viewBox="0 0 24 24" fill="none">
+      <path d="M17.2 5.8a3.8 3.8 0 0 0-4.8 4.8l-6.2 6.2a1.6 1.6 0 1 0 2.2 2.2l6.2-6.2a3.8 3.8 0 0 0 4.8-4.8l-2.2 2.2-2-2 2-2.4z" stroke="var(--icon-ink)" stroke-width="1.75" stroke-linejoin="round"/>
+      <path d="M6.2 6.2l3 3m5.8 5.8l3.2 3.2" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-calc" viewBox="0 0 24 24" fill="none">
+      <path d="M4.5 5.5v13a1.5 1.5 0 0 0 1.5 1.5h13.5" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linecap="round"/>
+      <path d="M8.5 16.5v-4.5M12.5 16.5V8M16.5 16.5v-6.5M20 16.5v-3" stroke="var(--icon-gold)" stroke-width="2" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-book" viewBox="0 0 24 24" fill="none">
+      <path d="M6.5 4.5h8l4 4v11a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19.5v-13.5A1.5 1.5 0 0 1 6.5 4.5z" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="M14.5 4.5v4h4" stroke="var(--icon-ink)" stroke-width="1.7" stroke-linejoin="round"/>
+      <path d="M8.5 12h7M8.5 15h7M8.5 18h4.5" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-refresh" viewBox="0 0 24 24" fill="none">
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9" stroke="var(--icon-ink)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M19.5 4.5V9H15" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-sun" viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="4" stroke="var(--icon-gold)" stroke-width="1.9"/>
+      <path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="ic-moon" viewBox="0 0 24 24" fill="none">
+      <path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z" stroke="var(--icon-gold)" stroke-width="1.9" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ic-auto" viewBox="0 0 24 24" fill="none">
+      <rect x="3.5" y="5" width="17" height="11.5" rx="2" stroke="var(--icon-ink)" stroke-width="1.8"/>
+      <path d="M12 16.5V20M8.5 20h7" stroke="var(--icon-gold)" stroke-width="1.8" stroke-linecap="round"/>
+    </symbol>
+  </svg>
+
+  <header>
+    <div class="brand">
+      <img src="logo-light.png" alt="CCTV Manager" class="logo-light" style="width:32px;height:32px;object-fit:contain;flex-shrink:0" />
+      <img src="logo-dark.png" alt="CCTV Manager" class="logo-dark" style="width:32px;height:32px;object-fit:contain;flex-shrink:0" />
+      <div>
+        <div>CCTV Manager</div>
+        <div class="sub">Android Native · KTV &amp; SADP</div>
+      </div>
+    </div>
+    <button class="sec" id="updateBtn" style="padding:7px 9px" onclick="checkUpdate(true)" title="Kiểm tra cập nhật">⬆</button>
+    <button class="sec" id="themeBtn" style="padding:7px 9px" onclick="cycleTheme()" title="Đổi Sáng / Tối / Tự động"><svg class="ico"><use href="#ic-auto"/></svg></button>
+  </header>
+
+  <div class="wrap">
+    <!-- TAB 1: CONNECT TO PC SERVER -->
+    <section id="pane-connect" class="tab-pane active">
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-server"/></svg>Kết nối Máy chủ CCTV Manager (LAN / Tailscale VPN)</h3>
+        <div style="font-size:12px;color:var(--muted)">Kết nối vào PC Server để xem trực tiếp, điều khiển PTZ, đồng bộ giờ Đầu thu và Reset nguồn Switch PoE từ xa.</div>
+        <div class="row">
+          <input id="siteName" placeholder="Tên công trình (VD: Kho Q7)" />
+          <input id="srvUrl" placeholder="http://192.168.1.10:8088" />
+        </div>
+        <div class="row">
+          <button onclick="connectServer()">Kết nối ngay</button>
+          <button class="soft" onclick="saveSiteOnly()">+ Lưu công trình</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-list"/></svg>Danh sách công trình đã lưu</h3>
+        <div id="siteList" style="display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--muted)">Chưa có công trình nào được lưu.</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: NATIVE ANDROID SADP (OFFLINE - NO PC REQUIRED) -->
+    <section id="pane-sadp" class="tab-pane">
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-sadp"/></svg>SADP / ConfigTool Native Android (Chạy độc lập qua Wi-Fi)</h3>
+        <div style="font-size:11.5px;color:var(--muted)">Quét trực tiếp Hikvision SADP (37020) · Dahua/IMOU DHIP (37810) · ONVIF (3702) không cần mang laptop.</div>
+        <div class="row">
+          <button onclick="runNativeSadp()" id="scanBtn"><svg class="ico"><use href="#ic-refresh"/></svg>Quét thiết bị LAN</button>
+          <button class="sec" onclick="runPortScan()">Quét cổng IP</button>
+        </div>
+        <div id="devList" style="display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--muted)">
+          Kết nối Wi-Fi cùng mạng Switch/Router với camera và bấm Quét.
+        </div>
+      </div>
+
+      <div class="card" id="editBox" style="display:none">
+        <h3 id="editTitle">Cấu hình thiết bị</h3>
+        <div class="row">
+          <input id="eIp" placeholder="IPv4 mới" />
+          <input id="eMask" value="255.255.255.0" placeholder="Subnet" />
+        </div>
+        <div class="row">
+          <input id="eGw" placeholder="Gateway" />
+          <input id="ePass" type="password" placeholder="Mật khẩu thiết bị" />
+        </div>
+        <div class="row">
+          <button onclick="applySadpIp()">Đổi IP (SADP Multicast)</button>
+          <button class="soft" onclick="applyActivate()">Kích hoạt (Activate)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: OFFLINE FIELD TECH TOOLS -->
+    <section id="pane-tools" class="tab-pane">
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-calc"/></svg>Tính nhanh Ổ cứng &amp; Sụt áp cáp 12V/48V</h3>
+        <div class="row">
+          <input id="cN" type="number" value="8" placeholder="Số cam" />
+          <select id="cRes">
+            <option value="2">2MP H.265</option>
+            <option value="3" selected>4MP H.265</option>
+            <option value="5.5">8MP 4K H.265</option>
+          </select>
+          <input id="cDays" type="number" value="30" placeholder="Số ngày" />
+        </div>
+        <div class="row">
+          <input id="cLen" type="number" value="45" placeholder="Dài dây (m)" />
+          <select id="cWire">
+            <option value="0.188">Cat5e Đồng</option>
+            <option value="0.31">Cat5e Nhôm CCA</option>
+            <option value="0.072">Dây đôi 2x0.5</option>
+          </select>
+          <button onclick="calcTool()">Tính</button>
+        </div>
+        <div id="calcOut" class="mono"></div>
+      </div>
+
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-book"/></svg>Sổ tay RTSP &amp; Cổng chuẩn các hãng (Offline)</h3>
+        <div class="item"><b>Hikvision / HiLook</b><span class="mono">HTTP:80 · RTSP:554 · SDK:8000<br>/Streaming/Channels/101 (Main) · /102 (Sub)</span></div>
+        <div class="item"><b>Dahua / KBVision / IMOU</b><span class="mono">HTTP:80 · RTSP:554 · TCP:37777<br>/cam/realmonitor?channel=1&amp;subtype=0</span></div>
+        <div class="item"><b>XMeye / iCSee / DVRIP</b><span class="mono">HTTP:80 · RTSP:554 · DVRIP:34567<br>Mặc định: admin / (trống)</span></div>
+        <div class="item"><b>EZVIZ / Tapo / UNV</b><span class="mono">EZVIZ: /h264_stream (mật khẩu = VerifyCode)<br>Tapo: /stream1 · UNV: /media/video1</span></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: DIRECT NVR & DAHUA TS SWITCH (NO PC REQUIRED) -->
+    <section id="pane-nvr" class="tab-pane">
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-server"/></svg>Switch PoE Dahua CS4xxx / TS (Đọc trực tiếp LAN)</h3>
+        <div class="row">
+          <input id="swIp" placeholder="IP Switch (VD: 192.168.1.2)" />
+          <input id="swPort" type="number" value="80" placeholder="Port" style="max-width:78px" />
+        </div>
+        <div class="row">
+          <input id="swUser" value="admin" placeholder="User" />
+          <input id="swPass" type="password" placeholder="Mật khẩu switch" />
+        </div>
+        <button onclick="runSwitchTs()">Đọc PoE / Uptime / Cloud</button>
+        <div id="swOut" class="mono"></div>
+      </div>
+
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-list"/></svg>Đầu thu NVR/XVR (Không cần IE ActiveX)</h3>
+        <div class="row">
+          <input id="nIp" placeholder="IP Đầu thu" />
+          <input id="nPort" type="number" value="80" placeholder="HTTP" style="max-width:78px" />
+          <select id="nBrand" style="max-width:110px"><option>Hikvision</option><option>Dahua</option><option>KBVision</option></select>
+        </div>
+        <div class="row">
+          <input id="nUser" value="admin" placeholder="User" />
+          <input id="nPass" type="password" placeholder="Mật khẩu" />
+        </div>
+        <div class="row">
+          <input id="nNtp" value="vn.pool.ntp.org" placeholder="NTP Server" />
+          <button onclick="runNvrNtp()">Bật NTP</button>
+          <button class="soft" onclick="runNvrHdd()">HDD</button>
+        </div>
+        <div class="row">
+          <button class="sec" onclick="runNvrDdns()">Đọc DDNS</button>
+          <button class="sec" onclick="runNvrSetDdns()">Ghi DDNS</button>
+          <button class="sec" onclick="runNvrP2p()">P2P Cloud</button>
+        </div>
+        <div class="row">
+          <button class="sec" onclick="runNvrXvr()">Đọc XVR</button>
+          <button class="soft" onclick="runNvrSetXvr()">Đổi XVR</button>
+          <button class="sec" onclick="runNvrSetOsd()">Đổi OSD</button>
+        </div>
+        <div class="row">
+          <button class="sec" onclick="runNvrMuteBuzzer()">Tắt còi</button>
+          <button class="sec" onclick="runNvrEncode()">Encode</button>
+          <button class="sec" onclick="runNvrLogs()">System Log</button>
+        </div>
+        <div id="nvrOut" class="mono"></div>
+      </div>
+
+      <div class="card">
+        <h3><svg class="ico"><use href="#ic-book"/></svg>Sao lưu danh sách công trình (JSON)</h3>
+        <div class="row">
+          <button class="soft" onclick="exportSitesJson()">Xuất JSON</button>
+          <button class="sec" onclick="importSitesJson()">Nhập JSON</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <nav class="bnav" id="bnav">
+    <button data-p="connect" class="active"><svg class="ico-lg"><use href="#ic-server"/></svg><span>Kết nối PC</span></button>
+    <button data-p="sadp"><svg class="ico-lg"><use href="#ic-sadp"/></svg><span>SADP Native</span></button>
+    <button data-p="nvr"><svg class="ico-lg"><use href="#ic-list"/></svg><span>Đầu thu/SW</span></button>
+    <button data-p="tools"><svg class="ico-lg"><use href="#ic-tools"/></svg><span>KTV Offline</span></button>
+  </nav>
+
+  <div id="toast" class="toast"></div>
+<script>
+let selected = null;
+function toast(m) {
+  const el = document.getElementById('toast');
+  el.textContent = m; el.style.display = 'block';
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.style.display = 'none', 2800);
+}
+
+function applyTheme(mode) {
+  localStorage.setItem('cctv_and_theme', mode);
+  const dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.classList.toggle('dark', dark);
+  document.getElementById('themeBtn').innerHTML = `<svg class="ico"><use href="#${mode === 'auto' ? 'ic-auto' : dark ? 'ic-moon' : 'ic-sun'}"/></svg>`;
+}
+function cycleTheme() {
+  const cur = localStorage.getItem('cctv_and_theme') || 'auto';
+  const next = cur === 'auto' ? 'light' : cur === 'light' ? 'dark' : 'auto';
+  applyTheme(next);
+  toast('Giao diện: ' + (next === 'auto' ? 'Tự động' : next === 'light' ? 'Sáng Warm Ivory' : 'Tối Obsidian Gold'));
+}
+applyTheme(localStorage.getItem('cctv_and_theme') || 'auto');
+
+document.querySelectorAll('#bnav button').forEach(b => b.onclick = () => {
+  const p = b.dataset.p;
+  document.querySelectorAll('#bnav button').forEach(x => x.classList.toggle('active', x.dataset.p === p));
+  document.querySelectorAll('.tab-pane').forEach(x => x.classList.toggle('active', x.id === 'pane-' + p));
+});
+
+function getSites() {
+  try { return JSON.parse(localStorage.getItem('cctv_sites') || '[]'); } catch { return []; }
+}
+function renderSites() {
+  const list = getSites();
+  const el = document.getElementById('siteList');
+  if (!list.length) { el.innerHTML = 'Chưa có công trình nào được lưu.'; return; }
+  el.innerHTML = list.map((s, i) => `
+    <div class="item" style="flex-direction:row;justify-content:space-between;align-items:center">
+      <div onclick="openSiteIdx(${i})" style="flex:1;cursor:pointer">
+        <b>${escHtml(s.name || 'Công trình')}</b>
+        <div class="mono">${escHtml(s.url)}</div>
+      </div>
+      <div class="row">
+        <button style="padding:6px 10px" onclick="openSiteIdx(${i})">Mở</button>
+        <button class="sec" style="padding:6px 9px" onclick="delSite(${i})">✕</button>
+      </div>
+    </div>`).join('');
+}
+function openSiteIdx(idx) {
+  const s = getSites()[idx];
+  if (s && s.url) openSite(s.url);
+}
+function normalizeUrl(u) {
+  u = (u || '').trim();
+  if (!u) return '';
+  return /^https?:\/\//i.test(u) ? u : 'http://' + u;
+}
+function saveSiteOnly() {
+  const url = normalizeUrl(document.getElementById('srvUrl').value);
+  if (!url) return toast('Nhập địa chỉ IP máy chủ trước');
+  const name = document.getElementById('siteName').value.trim() || url.replace(/^https?:\/\//, '');
+  const list = getSites().filter(x => x.url !== url);
+  list.unshift({ name, url });
+  localStorage.setItem('cctv_sites', JSON.stringify(list.slice(0, 12)));
+  renderSites();
+  toast('Đã lưu công trình: ' + name);
+}
+function delSite(idx) {
+  const list = getSites(); list.splice(idx, 1);
+  localStorage.setItem('cctv_sites', JSON.stringify(list));
+  renderSites();
+}
+function openSite(u) {
+  localStorage.setItem('cctv_srv_url', u);
+  if (window.AndroidBridge) window.AndroidBridge.openServerUrl(u);
+  else location.href = u;
+}
+function connectServer() {
+  const url = normalizeUrl(document.getElementById('srvUrl').value);
+  if (!url) return toast('Nhập địa chỉ IP máy chủ CCTV Manager');
+  saveSiteOnly();
+  openSite(url);
+}
+const lastUrl = localStorage.getItem('cctv_srv_url');
+if (lastUrl) document.getElementById('srvUrl').value = lastUrl;
+renderSites();
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+window._devs = [];
+function runNativeSadp() {
+  if (!window.AndroidBridge) return toast('SADP Native chạy trực tiếp trên App Android');
+  document.getElementById('scanBtn').textContent = 'Đang quét...';
+  setTimeout(() => {
+    try {
+      const res = JSON.parse(window.AndroidBridge.sadpDiscover());
+      const el = document.getElementById('devList');
+      if (!res.ok) { el.textContent = 'Lỗi: ' + res.error; return; }
+      const list = res.devices || [];
+      window._devs = list;
+      toast('Tìm thấy ' + list.length + ' thiết bị');
+      if (!list.length) { el.textContent = 'Không tìm thấy thiết bị nào trên mạng Wi-Fi hiện tại.'; return; }
+      el.innerHTML = list.map((d, idx) => `
+        <div class="item" onclick="pickDev(${idx})" style="cursor:pointer">
+          <div style="display:flex;justify-content:space-between;gap:6px">
+            <b>${escHtml(d.brand)} · ${escHtml(d.model)} <span style="color:var(--gold)">[${escHtml(d.protocol)}${d.device_type ? ' · ' + escHtml(d.device_type) : ''}]</span></b>
+            <span class="${d.activated ? 'pill-ok' : 'pill-warn'}">${d.activated ? 'Active' : 'Inactive'}</span>
+          </div>
+          <div class="mono">IP: ${escHtml(d.ip)}:${escHtml(d.http_port)} · MAC: ${escHtml(d.mac || '-')}</div>
+          <div style="color:var(--muted);font-size:11px">SN: ${escHtml(d.serial || '-')} · GW: ${escHtml(d.gateway || '-')}</div>
+        </div>`).join('');
+    } finally {
+      document.getElementById('scanBtn').innerHTML = '<svg class="ico"><use href="#ic-refresh"/></svg>Quét thiết bị LAN';
+    }
+  }, 50);
+}
+function pickDev(idx) {
+  const d = window._devs[idx];
+  if (!d) return;
+  selected = d;
+  document.getElementById('editBox').style.display = 'flex';
+  document.getElementById('editTitle').textContent = `Cấu hình: ${d.brand} ${d.model}`;
+  document.getElementById('eIp').value = d.ip;
+  document.getElementById('eMask').value = d.subnet_mask || '255.255.255.0';
+  document.getElementById('eGw').value = d.gateway || (d.ip.split('.').slice(0,3).join('.') + '.1');
+}
+function applySadpIp() {
+  if (!selected || !window.AndroidBridge) return;
+  const proto = String(selected.protocol || '').toUpperCase();
+  const brand = String(selected.brand || '').toLowerCase();
+  let r;
+  if ((proto === 'DHIP' || brand.includes('dahua') || brand.includes('imou') || brand.includes('kb')) && window.AndroidBridge.dhipModifyIp) {
+    r = JSON.parse(window.AndroidBridge.dhipModifyIp(
+      selected.mac || '', document.getElementById('eIp').value.trim(),
+      document.getElementById('eMask').value.trim(), document.getElementById('eGw').value.trim(),
+      selected.http_port || 80, false, 'admin', document.getElementById('ePass').value
+    ));
+  } else {
+    r = JSON.parse(window.AndroidBridge.sadpModifyIp(
+      selected.mac || '', document.getElementById('eIp').value.trim(),
+      document.getElementById('eMask').value.trim(), document.getElementById('eGw').value.trim(),
+      selected.http_port || 80, false, document.getElementById('ePass').value
+    ));
+  }
+  toast(r.ok ? r.message : r.error);
+}
+function applyActivate() {
+  if (!selected || !window.AndroidBridge) return;
+  const p = document.getElementById('ePass').value.trim();
+  if (p.length < 8) return toast('Mật khẩu kích hoạt phải từ 8-16 ký tự');
+  const r = JSON.parse(window.AndroidBridge.sadpActivate(selected.mac || '', p));
+  toast(r.ok ? r.message : r.error);
+}
+function runPortScan() {
+  const ip = prompt('Nhập IP cần quét cổng CCTV:', selected ? selected.ip : '192.168.1.64');
+  if (!ip || !window.AndroidBridge) return;
+  const r = JSON.parse(window.AndroidBridge.scanPorts(ip.trim()));
+  const open = (r.ports || []).filter(x => x.open).map(x => `:${x.port} (${x.service})`).join(', ');
+  toast(open ? `Cổng mở trên ${ip}: ${open}` : `Không thấy cổng mở trên ${ip}`);
+}
+function calcTool() {
+  const n = Math.max(1, Number(document.getElementById('cN').value) || 8);
+  const mbps = Number(document.getElementById('cRes').value) || 3;
+  const days = Math.max(1, Number(document.getElementById('cDays').value) || 30);
+  const len = Math.max(1, Number(document.getElementById('cLen').value) || 45);
+  const ohm = Number(document.getElementById('cWire').value) || 0.188;
+  const tb = (((n * mbps * 450 * 24) / 1024) * days / 1024 / 0.91).toFixed(2);
+  const drop = (10 / 12) * ohm * len;
+  const endV = Math.max(0, 12 - drop).toFixed(2);
+  document.getElementById('calcOut').textContent =
+    `Ổ cứng (${n} cam × ${days} ngày): ~${tb} TB · Băng thông: ${(n * mbps).toFixed(1)} Mbps\n` +
+    `Nguồn 12V cuối dây ${len}m (10W): ${endV}V (sụt -${drop.toFixed(2)}V) → ${Number(endV) >= 10.6 ? 'Đạt chuẩn ✓' : 'CẢNH BÁO SỤT ÁP (<10.6V)!'}`;
+}
+calcTool();
+function runSwitchTs() {
+  if (!window.AndroidBridge || !window.AndroidBridge.switchTsOverview) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('swIp').value.trim();
+  if (!ip) return toast('Nhập IP Switch');
+  const out = document.getElementById('swOut');
+  out.textContent = 'Đang đọc switch...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.switchTsOverview(ip, Number(document.getElementById('swPort').value) || 80, document.getElementById('swUser').value.trim() || 'admin', document.getElementById('swPass').value));
+    if (!r.ok) { out.textContent = 'Lỗi: ' + r.error; return; }
+    const o = r.overview;
+    out.textContent = `${o.model} (${o.firmware})\nPoE: ${o.used_power_w} / ${o.total_power_w} W · Avail: ${o.available_power_w} W\nUptime: ${o.uptime} · Cloud: en=${o.cloud_enable} st=${o.cloud_state}`;
+  }, 40);
+}
+function runNvrNtp() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrSetNtp) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang cấu hình NTP...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrSetNtp(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value, document.getElementById('nNtp').value.trim() || 'vn.pool.ntp.org', 60));
+    out.textContent = r.ok ? r.message : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrHdd() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetHdd) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc ổ cứng...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetHdd(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.hdds || r.raw, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrDdns() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetDdns) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc DDNS...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetDdns(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.ddns || r.raw, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrP2p() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetP2p) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang kiểm tra P2P...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetP2p(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.p2p || r.raw, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrXvr() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetXvrChannels) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu Dahua/KBVision XVR');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc chế độ kênh XVR...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetXvrChannels(ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? JSON.stringify(r.channels, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrSetDdns() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrSetDdns) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const prov = prompt('Nhà cung cấp DDNS (VD: NO-IP, DynDNS, Cameraddns):', 'NO-IP');
+  if (!prov) return;
+  const host = prompt('Hostname / tên miền DDNS:', '');
+  if (!host) return;
+  const du = prompt('Tài khoản DDNS:', '') || '';
+  const dp = prompt('Mật khẩu DDNS:', '') || '';
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang ghi cấu hình DDNS...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrSetDdns(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value, true, prov.trim(), host.trim(), du.trim(), dp));
+    out.textContent = r.ok ? r.message : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrSetXvr() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrSetXvrMode) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu Dahua/KBVision XVR');
+  const ch = Number(prompt('Số kênh XVR cần đổi (1, 2, 3...):', '1')) || 1;
+  const mode = prompt('Chế độ mới (HDCVI / AHD / TVI / CVBS / IP / Auto):', 'IP');
+  if (!mode) return;
+  if (!confirm(`Đổi kênh #${ch} sang "${mode.trim()}"? Lưu ý: một số đầu XVR cần khởi động lại sau khi đổi!`)) return;
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang chuyển chế độ kênh XVR...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrSetXvrMode(ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value, ch, mode.trim()));
+    out.textContent = r.ok ? r.message : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrSetOsd() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrSetOsd) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const ch = Number(prompt('Kênh cần đổi tên OSD:', '1')) || 1;
+  const name = prompt('Tên hiển thị mới (không dấu nếu đầu cũ):', '');
+  if (!name) return;
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đổi tên kênh OSD...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrSetOsd(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value, ch, name.trim()));
+    out.textContent = r.ok ? r.message : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrMuteBuzzer() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrMuteBuzzer) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang gửi lệnh tắt còi bíp...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrMuteBuzzer(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? r.message : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrEncode() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetEncode) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const ch = Number(prompt('Kênh cần đọc Encode:', '1')) || 1;
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc Encode...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetEncode(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value, ch));
+    out.textContent = r.ok ? JSON.stringify(r.encode || r.raw, null, 2) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function runNvrLogs() {
+  if (!window.AndroidBridge || !window.AndroidBridge.nvrGetLogs) return toast('Chạy trực tiếp trên App Android');
+  const ip = document.getElementById('nIp').value.trim();
+  if (!ip) return toast('Nhập IP đầu thu');
+  const out = document.getElementById('nvrOut');
+  out.textContent = 'Đang đọc System Log...';
+  setTimeout(() => {
+    const r = JSON.parse(window.AndroidBridge.nvrGetLogs(document.getElementById('nBrand').value, ip, Number(document.getElementById('nPort').value) || 80, document.getElementById('nUser').value.trim() || 'admin', document.getElementById('nPass').value));
+    out.textContent = r.ok ? (typeof r.raw === 'string' ? r.raw : JSON.stringify(r.raw, null, 2)) : ('Lỗi: ' + r.error);
+  }, 40);
+}
+function exportSitesJson() {
+  const txt = JSON.stringify(getSites(), null, 2);
+  prompt('Sao chép chuỗi JSON sao lưu công trình:', txt);
+}
+function importSitesJson() {
+  const raw = prompt('Dán chuỗi JSON công trình đã sao lưu:');
+  if (!raw) return;
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return toast('JSON không hợp lệ');
+    localStorage.setItem('cctv_sites', JSON.stringify(arr.slice(0, 30)));
+    renderSites();
+    toast('Đã nhập ' + arr.length + ' công trình');
+  } catch { toast('JSON lỗi cú pháp'); }
+}
+
+  // ---- Cập nhật ứng dụng ----
+  let pendingUpdate = null;
+  function checkUpdate(manual) {
+    if (!window.AndroidBridge || !AndroidBridge.checkForUpdate) {
+      if (manual) toast('Bản này chưa hỗ trợ kiểm tra cập nhật');
+      return;
+    }
+    if (manual) toast('Đang kiểm tra cập nhật...');
+    AndroidBridge.checkForUpdate();
+  }
+  window.onUpdateCheck = function (info) {
+    if (!info || !info.ok) { toast('Không kiểm tra được cập nhật'); return; }
+    if (!info.update_available) { toast('Đang dùng bản mới nhất v' + info.current_version); return; }
+    pendingUpdate = info;
+    if (confirm('Có bản mới v' + info.latest_version + ' (đang dùng v' + info.current_version + ').\n\n' +
+        (info.release_notes || '') + '\n\nTải và cài đặt ngay? Dữ liệu được giữ nguyên.')) {
+      toast('Đang tải bản v' + info.latest_version + '...');
+      AndroidBridge.installUpdate(info.asset_url, info.sha256 || '');
+    }
+  };
+  window.onUpdateInstall = function (msg) { toast(msg); };
+  setTimeout(function () { checkUpdate(false); }, 3000);
+</script>
+</body>
+</html>

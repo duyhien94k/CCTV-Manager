@@ -1,0 +1,44 @@
+# Build artifacts & dependencies
+node_modules/
+dist/
+dist-installer/
+src-tauri/target/
+portable/
+.toolbin/
+
+# Android build outputs & local SDK config
+mobile-android/.gradle/
+mobile-android/build/
+mobile-android/app/build/
+mobile-android/local.properties
+*.apk
+*.aab
+
+# Third-party external binaries & user-installed plugins/SDKs (never commit!)
+/bin/
+/drivers/
+/sdk/
+src-tauri/.cargo/config.toml
+*.exe
+*.dll
+*.so
+*.dylib
+*.lib
+*.7z
+*.zip
+
+# Local databases, logs & secrets
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.firecfg
+.env
+.env.local
+go2rtc.yaml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
